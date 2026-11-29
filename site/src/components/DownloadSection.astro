@@ -1,4 +1,5 @@
 ---
+import Check from "@lucide/astro/icons/check";
 import ChevronRight from "@lucide/astro/icons/chevron-right";
 import Download from "@lucide/astro/icons/download";
 import Info from "@lucide/astro/icons/info";
@@ -8,6 +9,13 @@ import Button from "./Button.astro";
 import OsIcon from "./OsIcon.astro";
 
 const note = "flex gap-[9px] text-ink-soft";
+// The two menus under the button: a line of text that opens a list over the page.
+const menuSummary =
+  "with-icon cursor-pointer gap-1.5 text-ink-soft select-none hover:text-ink [&::-webkit-details-marker]:hidden";
+const menuArrow = "icon transition-[rotate] duration-150 group-open:rotate-90 motion-reduce:transition-none";
+const menuList =
+  "absolute top-[calc(100%+8px)] -left-1.5 z-10 grid min-w-max gap-0.5 rounded-md border border-rule bg-paper p-1.5 shadow-[0_10px_30px_-12px_rgb(0_0_0/.35)]";
+const menuItem = "with-icon flex w-full cursor-pointer rounded py-1.5 pr-3 pl-2.5 text-left no-underline hover:bg-water";
 ---
 
 {/* Parts marked os-*: shown for the visitor's system (html[data-os], set by the script below); all show when unknown. */}
@@ -25,24 +33,17 @@ const note = "flex gap-[9px] text-ink-soft";
     <Button primary id="download-main" href={releasePage(VERSION)}>
       <Download class="icon" /><span id="download-label">See all downloads</span>
     </Button>
-    <div class="mt-5 flex flex-wrap items-center gap-x-7 gap-y-3">
-    {/* A menu over the page, so opening it moves nothing below. */}
-    <details class="systems group relative w-max">
-      <summary
-        class="with-icon cursor-pointer gap-1.5 text-ink-soft select-none hover:text-ink [&::-webkit-details-marker]:hidden"
-      >
-        <ChevronRight class="icon transition-[rotate] duration-150 group-open:rotate-90 motion-reduce:transition-none" />
-        Other systems
-      </summary>
-      <ul
-        class="absolute top-[calc(100%+8px)] -left-1.5 z-10 grid min-w-max gap-0.5 rounded-md border border-rule bg-paper p-1.5 shadow-[0_10px_30px_-12px_rgb(0_0_0/.35)]"
-      >
-        {
-          SYSTEMS.map((s) => (
+    {/* Menus over the page, so opening one moves nothing below. Side by side where there is room. */}
+    <div class="mt-5 flex flex-col items-start gap-x-7 gap-y-3 sm:flex-row sm:items-center">
+      <details class="systems group relative w-max">
+        <summary class={menuSummary}><ChevronRight class={menuArrow} />Other systems</summary>
+        <ul class={menuList}>
+          {
+            SYSTEMS.map((s) => (
               <li data-os={s.id}>
                 <a
                   href={`${downloads(VERSION)}/${s.file}`}
-                  class="with-icon flex rounded py-1.5 pr-3 pl-2.5 no-underline hover:bg-water"
+                  class={menuItem}
                   data-button={s.button}
                   data-name={s.name}
                   data-file={s.file}
@@ -51,27 +52,35 @@ const note = "flex gap-[9px] text-ink-soft";
                   {s.name}
                 </a>
               </li>
-          ))
-        }
-      </ul>
-    </details>
-    {/* Earlier releases stay on offer. Shown by the script below, which also does the choosing. */}
-    <label class="with-icon text-ink-soft" id="version-choice" hidden>
-      Version
-      <select
-        id="download-version"
-        autocomplete="off"
-        class="cursor-pointer rounded border border-rule bg-paper py-1 pr-1.5 pl-2 text-ink hover:border-ink"
-      >
-        {
-          VERSIONS.map((v, i) => (
-            <option value={v} data-files={downloads(v)} data-page={releasePage(v)} selected={i === 0}>
-              {i === 0 ? `${v}, the newest` : v}
-            </option>
-          ))
-        }
-      </select>
-    </label>
+            ))
+          }
+        </ul>
+      </details>
+      {/* Earlier releases stay on offer. Shown by the script below, which also does the choosing. */}
+      <details class="versions group relative w-max" id="version-choice" hidden>
+        <summary class={menuSummary}>
+          <ChevronRight class={menuArrow} /><span>Version <span id="version-shown">{VERSION}</span></span>
+        </summary>
+        <ul class={menuList}>
+          {
+            VERSIONS.map((v, i) => (
+              <li>
+                <button
+                  type="button"
+                  class:list={[menuItem, "group/version"]}
+                  data-version={v}
+                  data-files={downloads(v)}
+                  data-page={releasePage(v)}
+                  aria-pressed={i === 0 ? "true" : "false"}
+                >
+                  <Check class="icon invisible text-ink-soft group-aria-pressed/version:visible" />
+                  {i === 0 ? `${v}, the newest` : v}
+                </button>
+              </li>
+            ))
+          }
+        </ul>
+      </details>
     </div>
     <p class="mt-4 text-[.95rem] text-ink-soft" id="version-game" hidden>
       The browser game of that version, as one file: <a href={`${downloads(VERSION)}/${GAME_FILE}`} data-file={GAME_FILE}>{GAME_FILE}</a>
@@ -95,12 +104,14 @@ const note = "flex gap-[9px] text-ink-soft";
 
         const main = document.getElementById("download-main");
         const label = document.getElementById("download-label");
-        const version = document.getElementById("download-version");
+        const versions = document.getElementById("version-choice");
+        const options = [...(versions?.querySelectorAll("button[data-version]") ?? [])];
+        let chosen = options[0];
         let shown = null;
         function show(id) {
           const item = document.querySelector(`.systems li[data-os="${id}"]`);
           const link = item?.querySelector("a");
-          if (!link || !main || !label || !version) return;
+          if (!link || !main || !label || !chosen) return;
           shown?.removeAttribute("hidden");
           item.setAttribute("hidden", "");
           shown = item;
@@ -108,22 +119,26 @@ const note = "flex gap-[9px] text-ink-soft";
           label.textContent = link.dataset.button;
           const small = document.createElement("small");
           small.className = "mt-[5px] block text-[.8rem] font-normal opacity-80";
-          small.textContent = `${link.dataset.name}, version ${version.value}`;
+          small.textContent = `${link.dataset.name}, version ${chosen.dataset.version}`;
           label.append(small);
         }
         // Another version: every link moves to that release's files, and the main button with them.
-        function choose() {
-          const chosen = version.selectedOptions[0];
+        function choose(option) {
+          chosen = option;
+          for (const o of options) o.setAttribute("aria-pressed", String(o === option));
+          document.getElementById("version-shown").textContent = option.dataset.version;
           for (const link of document.querySelectorAll("#download a[data-file]")) {
-            link.href = `${chosen.dataset.files}/${link.dataset.file}`;
+            link.href = `${option.dataset.files}/${link.dataset.file}`;
           }
           if (shown) show(shown.dataset.os);
-          else main.href = chosen.dataset.page;
-          document.getElementById("version-game").hidden = version.selectedIndex === 0;
+          else main.href = option.dataset.page;
+          document.getElementById("version-game").hidden = option === options[0];
+          versions.open = false;
+          versions.querySelector("summary").focus();
         }
-        if (main && label && version && version.options.length > 1) {
-          version.addEventListener("change", choose);
-          document.getElementById("version-choice").hidden = false;
+        if (main && label && options.length > 1) {
+          for (const o of options) o.addEventListener("click", () => choose(o));
+          versions.hidden = false;
         }
         if (os === "windows") show("windows");
         if (os === "mac") show("mac-arm");
@@ -168,16 +183,15 @@ broadside.exe assist</code></pre>
 </section>
 
 <script>
-  // The list is a menu over the page: close it on a click elsewhere or on Escape.
-  const systems = document.querySelector<HTMLDetailsElement>(".systems");
-  if (systems) {
+  // The lists are menus over the page: close one on a click elsewhere or on Escape.
+  for (const menu of document.querySelectorAll<HTMLDetailsElement>("#download details")) {
     document.addEventListener("click", (e) => {
-      if (systems.open && !systems.contains(e.target as Node)) systems.open = false;
+      if (menu.open && !menu.contains(e.target as Node)) menu.open = false;
     });
-    systems.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && systems.open) {
-        systems.open = false;
-        systems.querySelector("summary")?.focus();
+    menu.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && menu.open) {
+        menu.open = false;
+        menu.querySelector("summary")?.focus();
       }
     });
   }
