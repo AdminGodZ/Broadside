@@ -29,7 +29,7 @@ t = lambda x, y, s, size=13, fill=SOFT, anchor="start", weight=400, font=FONT, l
 t(40, 52, "Broadside against the parity bot, 10,000 games", 16, INK, weight=600)
 t(40, 76, "Uniformly placed fleets, no learning between games, first move alternating.", 13)
 # headline figures
-for i, (big, small) in enumerate([(f"{100 * 7076 / 10000:.1f}%", "Broadside wins (± 0.45)"),
+for i, (big, small) in enumerate([(f"{100 * 7108 / 10000:.1f}%", "Broadside wins (± 0.45)"),
                                   (f"{ma:.1f} vs {mb:.1f}", "mean shots to win"),
                                   (f"±{(sa + sb) / 2:.1f}", "shots, game to game"),
                                   (f"≈ {100 * skill:.0f}%", "of the outcome is skill")]):

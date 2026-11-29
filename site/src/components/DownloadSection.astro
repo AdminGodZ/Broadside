@@ -3,7 +3,7 @@ import ChevronRight from "@lucide/astro/icons/chevron-right";
 import Download from "@lucide/astro/icons/download";
 import Info from "@lucide/astro/icons/info";
 import Terminal from "@lucide/astro/icons/terminal";
-import { RELEASES, SYSTEMS, VERSION } from "../lib/site";
+import { GAME_FILE, SYSTEMS, VERSION, VERSIONS, downloads, releasePage } from "../lib/site";
 import Button from "./Button.astro";
 import OsIcon from "./OsIcon.astro";
 
@@ -22,11 +22,12 @@ const note = "flex gap-[9px] text-ink-soft";
       <Info class="icon mt-[.15em]" />
       <span>It runs on Mac, Windows and Linux computers. On this device, <a href="/play">play in your browser</a>.</span>
     </p>
-    <Button primary id="download-main" href={`${RELEASES}/latest`} data-version={VERSION}>
+    <Button primary id="download-main" href={releasePage(VERSION)}>
       <Download class="icon" /><span id="download-label">See all downloads</span>
     </Button>
+    <div class="mt-5 flex flex-wrap items-center gap-x-7 gap-y-3">
     {/* A menu over the page, so opening it moves nothing below. */}
-    <details class="systems group relative mt-5 w-max">
+    <details class="systems group relative w-max">
       <summary
         class="with-icon cursor-pointer gap-1.5 text-ink-soft select-none hover:text-ink [&::-webkit-details-marker]:hidden"
       >
@@ -40,10 +41,11 @@ const note = "flex gap-[9px] text-ink-soft";
           SYSTEMS.map((s) => (
               <li data-os={s.id}>
                 <a
-                  href={s.url}
+                  href={`${downloads(VERSION)}/${s.file}`}
                   class="with-icon flex rounded py-1.5 pr-3 pl-2.5 no-underline hover:bg-water"
                   data-button={s.button}
                   data-name={s.name}
+                  data-file={s.file}
                 >
                   <OsIcon os={s.os} class="icon text-ink-soft" />
                   {s.name}
@@ -53,6 +55,27 @@ const note = "flex gap-[9px] text-ink-soft";
         }
       </ul>
     </details>
+    {/* Earlier releases stay on offer. Shown by the script below, which also does the choosing. */}
+    <label class="with-icon text-ink-soft" id="version-choice" hidden>
+      Version
+      <select
+        id="download-version"
+        autocomplete="off"
+        class="cursor-pointer rounded border border-rule bg-paper py-1 pr-1.5 pl-2 text-ink hover:border-ink"
+      >
+        {
+          VERSIONS.map((v, i) => (
+            <option value={v} data-files={downloads(v)} data-page={releasePage(v)} selected={i === 0}>
+              {i === 0 ? `${v}, the newest` : v}
+            </option>
+          ))
+        }
+      </select>
+    </label>
+    </div>
+    <p class="mt-4 text-[.95rem] text-ink-soft" id="version-game" hidden>
+      The browser game of that version, as one file: <a href={`${downloads(VERSION)}/${GAME_FILE}`} data-file={GAME_FILE}>{GAME_FILE}</a>
+    </p>
     <script is:inline>
       // Runs as soon as the button and the list are parsed, so the generic button never shows first.
       // Picks this computer's build for the main button and hides it in the list; data-os on <html>
@@ -72,11 +95,12 @@ const note = "flex gap-[9px] text-ink-soft";
 
         const main = document.getElementById("download-main");
         const label = document.getElementById("download-label");
+        const version = document.getElementById("download-version");
         let shown = null;
         function show(id) {
           const item = document.querySelector(`.systems li[data-os="${id}"]`);
           const link = item?.querySelector("a");
-          if (!link || !main || !label) return;
+          if (!link || !main || !label || !version) return;
           shown?.removeAttribute("hidden");
           item.setAttribute("hidden", "");
           shown = item;
@@ -84,8 +108,22 @@ const note = "flex gap-[9px] text-ink-soft";
           label.textContent = link.dataset.button;
           const small = document.createElement("small");
           small.className = "mt-[5px] block text-[.8rem] font-normal opacity-80";
-          small.textContent = `${link.dataset.name}, version ${main.dataset.version}`;
+          small.textContent = `${link.dataset.name}, version ${version.value}`;
           label.append(small);
+        }
+        // Another version: every link moves to that release's files, and the main button with them.
+        function choose() {
+          const chosen = version.selectedOptions[0];
+          for (const link of document.querySelectorAll("#download a[data-file]")) {
+            link.href = `${chosen.dataset.files}/${link.dataset.file}`;
+          }
+          if (shown) show(shown.dataset.os);
+          else main.href = chosen.dataset.page;
+          document.getElementById("version-game").hidden = version.selectedIndex === 0;
+        }
+        if (main && label && version && version.options.length > 1) {
+          version.addEventListener("change", choose);
+          document.getElementById("version-choice").hidden = false;
         }
         if (os === "windows") show("windows");
         if (os === "mac") show("mac-arm");

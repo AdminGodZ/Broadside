@@ -4,18 +4,18 @@ version = 4
 
 [[package]]
 name = "broadside"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "broadside-core",
 ]
 
 [[package]]
 name = "broadside-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "broadside-wasm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "broadside-core",
 ]

@@ -10,16 +10,31 @@ export const VERSION = version;
 
 export const REPO = "https://github.com/AdminGodZ/Broadside";
 export const RELEASES = `${REPO}/releases`;
-const LATEST = `${REPO}/releases/latest/download`;
 
-/** Built by .github/workflows/release.yml; file names carry no version. */
+/** Earlier releases the download section still offers, newest first. When releasing, add the
+ * version that is being replaced. */
+const EARLIER = ["0.1.0"];
+/** Every version on offer, the current one first. */
+export const VERSIONS = [VERSION, ...EARLIER.filter((v) => v !== VERSION)];
+
+/** Where a version's files are. File names carry no version, so the current version's links go
+ * through `latest` and need no release to exist under its own tag while the site is built. */
+export const downloads = (version: string) =>
+  version === VERSION ? `${RELEASES}/latest/download` : `${RELEASES}/download/v${version}`;
+/** The page a version's main button leads to when the visitor's system is not known. */
+export const releasePage = (version: string) =>
+  version === VERSION ? `${RELEASES}/latest` : `${RELEASES}/tag/v${version}`;
+
+/** Built by .github/workflows/release.yml. */
 export const SYSTEMS = [
-  { id: "mac-arm", name: "macOS, Apple Silicon", button: "Download for Mac", os: "mac", url: `${LATEST}/broadside-aarch64-apple-darwin.tar.gz` },
-  { id: "mac-intel", name: "macOS, Intel", button: "Download for Mac", os: "mac", url: `${LATEST}/broadside-x86_64-apple-darwin.tar.gz` },
-  { id: "windows", name: "Windows", button: "Download for Windows", os: "windows", url: `${LATEST}/broadside-x86_64-pc-windows-msvc.zip` },
-  { id: "linux", name: "Linux, x86-64", button: "Download for Linux", os: "linux", url: `${LATEST}/broadside-x86_64-unknown-linux-gnu.tar.gz` },
-  { id: "linux-arm", name: "Linux, ARM", button: "Download for Linux", os: "linux", url: `${LATEST}/broadside-aarch64-unknown-linux-gnu.tar.gz` },
+  { id: "mac-arm", name: "macOS, Apple Silicon", button: "Download for Mac", os: "mac", file: "broadside-aarch64-apple-darwin.tar.gz" },
+  { id: "mac-intel", name: "macOS, Intel", button: "Download for Mac", os: "mac", file: "broadside-x86_64-apple-darwin.tar.gz" },
+  { id: "windows", name: "Windows", button: "Download for Windows", os: "windows", file: "broadside-x86_64-pc-windows-msvc.zip" },
+  { id: "linux", name: "Linux, x86-64", button: "Download for Linux", os: "linux", file: "broadside-x86_64-unknown-linux-gnu.tar.gz" },
+  { id: "linux-arm", name: "Linux, ARM", button: "Download for Linux", os: "linux", file: "broadside-aarch64-unknown-linux-gnu.tar.gz" },
 ] as const;
+/** The browser game as one file, in every release. */
+export const GAME_FILE = "broadside.html";
 
 /** The play page as one self-contained file (scripts/offline.mjs), served by the site itself:
  * dist/broadside.html, at /broadside without the extension (vercel.json's cleanUrls; the
