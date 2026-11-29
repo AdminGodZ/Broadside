@@ -18,6 +18,25 @@ test("the download section offers a build for each system", async ({ page }) => 
   await expect(page.locator("details.systems li a")).not.toHaveCount(0);
 });
 
+test("an earlier version can be chosen, for every system", async ({ page }) => {
+  await page.goto("/");
+  const version = page.locator("#download-version");
+  const links = page.locator("details.systems li a");
+  const earlier = await version.locator("option").nth(1).getAttribute("value");
+  expect(earlier).toMatch(/^\d+\.\d+\.\d+$/);
+  const files = new RegExp(`/releases/download/v${earlier!.replaceAll(".", "\\.")}/broadside-`);
+
+  await version.selectOption(earlier);
+  await expect(links).toHaveCount(5);
+  for (const link of await links.all()) await expect(link).toHaveAttribute("href", files);
+  await expect(page.locator("#download-main")).toHaveAttribute("href", new RegExp(`/releases/(download|tag)/v${earlier}`));
+  await expect(page.locator("#version-game a")).toHaveAttribute("href", new RegExp(`/download/v${earlier}/broadside\\.html$`));
+
+  await version.selectOption({ index: 0 });
+  for (const link of await links.all()) await expect(link).toHaveAttribute("href", /\/releases\/latest\/download\/broadside-/);
+  await expect(page.locator("#version-game")).toBeHidden();
+});
+
 for (const path of ["/", "/play"]) {
   test(`${path} fits a phone's width`, async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 740 });

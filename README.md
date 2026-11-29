@@ -396,12 +396,17 @@ The core has no dependencies.
 
 ## Releasing
 
-1. Set `version` in `Cargo.toml` (workspace) and merge to `main`.
-2. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
+1. Set `version` in `Cargo.toml` (workspace), add the version being replaced to `EARLIER` in
+   `site/src/lib/site.ts`, and merge to `main`.
+2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
 3. `.github/workflows/release.yml` checks that the tag matches the version, runs the tests, builds the
    CLI for five platforms (with portable CPU baselines instead of `target-cpu=native`) and the browser
    game, and publishes a GitHub release with `SHA256SUMS.txt`. File names carry no version, so the
    website's `releases/latest/download/...` links always point at the newest release.
+
+Earlier releases stay up. The website's download section has a version menu: the versions in
+`EARLIER` are offered for every system from `releases/download/vX.Y.Z/...`, each with its browser
+game as one file.
 
 The website deploys from `main` on every push: Vercel runs `site/vercel-build.sh`, which installs Rust
 and builds the Astro site in `site/` (its `prebuild` step builds the browser game into `/play`). Work on
