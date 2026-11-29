@@ -22,10 +22,10 @@
 
 <table>
 <tr>
-<td align="center" width="25%"><h3>44.0</h3>mean shots to sink a random fleet</td>
+<td align="center" width="25%"><h3>43.9</h3>mean shots to sink a random fleet</td>
 <td align="center" width="25%"><h3>30,093,975,536</h3>fleet layouts, all counted on every turn</td>
 <td align="center" width="25%"><h3>~45 ms</h3>the full posterior of an empty board, one core</td>
-<td align="center" width="25%"><h3>0.8</h3>shots per game better than the classic density bot</td>
+<td align="center" width="25%"><h3>0.9</h3>shots per game better than the classic density bot</td>
 </tr>
 </table>
 
@@ -118,24 +118,24 @@ measurable.
 
 ## How strong is it
 
-Mean shots to sink a uniformly placed fleet, 100,000 games each unless noted:
+Mean shots to sink a uniformly placed fleet, version 0.2.0, 100,000 games each unless noted:
 
 | Shooter | Mean shots | |
 |---|---:|---|
 | random | 95.4 | |
-| hunt-target | 59.6 | |
+| hunt-target | 59.7 | |
 | parity (checkerboard hunting) | 50.8 | |
-| density (the classic probability-density bot) | 44.8 | |
-| greedy (exact posterior, no search) | 44.60 ± 0.03 | 0.1 ms/game |
-| broadside, search up to 30,000 placements | 44.15 ± 0.03 | 4.6 ms/game |
-| **broadside, default: up to 200,000 placements** | **about 44.04** | 38 ms/game |
+| density (the classic probability-density bot) | 44.79 ± 0.03 | |
+| greedy (exact posterior, no search) | 44.60 ± 0.03 | 0.13 ms/game |
+| broadside, search up to 30,000 placements | 43.98 ± 0.03 | 6.3 ms/game |
+| **broadside, default: up to 200,000 placements** | **43.88 ± 0.05** (30,000 games) | 34 ms/game |
 
-The two broadside rows were measured before the cover rule ([below](#hunting-the-smallest-ship)),
-which takes another 0.15 to 0.3 shots off them: with it the default needed 43.96 ± 0.13 over 4,000
-games. A full rerun of the table is pending. The default was measured against the 30,000 setting on
-the same 20,000 layouts: 0.11 ± 0.04 shots better. Times are per game on a 24-core machine running one game per core. Single games swing by
-about ±8.6 shots (one standard deviation), so one game between two good players is mostly luck;
-a match is not.
+Version 0.1.0 needed 44.15 ± 0.03 with the 30,000 setting and about 44.04 with the default; the
+difference is the cover rule ([below](#hunting-the-smallest-ship)). Times are per game on a 24-core
+machine running one game per core. Single games swing by about ±8.2 shots (one standard deviation),
+so one game between two good players is mostly luck; a match is not.
+
+<sub>`broadside sim --shooter S --games 100000 --seed 500`.</sub>
 
 ### Hunting the smallest ship
 
@@ -241,7 +241,7 @@ against stacked fleets. That is why the belief starts neutral and is learned.
 ### Head to head against a human-style player
 
 The parity bot hunts on a checkerboard and finishes ships around its hits, much like a careful human.
-Over 10,000 games Broadside won **70.8% ± 0.45** (7,076 to 2,924):
+Over 10,000 games Broadside won **71.1% ± 0.45** (7,108 to 2,892):
 
 <p align="center">
   <img src="assets/duel-parity.svg" alt="Shots-to-win distributions of Broadside (mean 44.0) and the parity bot (mean 50.8), and the parity bot's chance to win matches of 1 to 51 games" width="100%">
@@ -249,18 +249,18 @@ Over 10,000 games Broadside won **70.8% ± 0.45** (7,076 to 2,924):
 
 | | Broadside | parity |
 |---|---:|---:|
-| Games won | 7,076 | 2,924 |
-| Mean shots to win | 44.03 | 50.77 |
-| Median (10th–90th percentile) | 43 (33–56) | 51 (39–62) |
-| Fewest / most shots | 19 / 68 | 20 / 78 |
+| Games won | 7,108 | 2,892 |
+| Mean shots to win | 44.00 | 50.77 |
+| Median (10th–90th percentile) | 44 (33–55) | 51 (39–62) |
+| Fewest / most shots | 20 / 66 | 20 / 78 |
 
-The two curves overlap so much that the weaker side still takes almost 3 games in 10. Skill, the 6.7
-shot gap, accounts for about 23% of the outcome of a single game (the gap squared, as a share of
+The two curves overlap so much that the weaker side still takes almost 3 games in 10. Skill, the 6.8
+shot gap, accounts for about 24% of the outcome of a single game (the gap squared, as a share of
 itself plus both sides' game-to-game variance). Over a match it adds up: the parity bot wins a
 best-of-11 about 7 times in 100 and a best-of-51 less than once in 1,000.
 
 <sub>`broadside duel broadside parity --games 10000 --seed 31 --dump FILE`, uniform placement, no
-learning between games, 4 min 16 s on 24 cores. The chart is drawn by `assets/make_charts.py`
+learning between games, version 0.2.0, 5 min 38 s on 24 cores. The chart is drawn by `assets/make_charts.py`
 from `assets/data/duel-parity.csv`.</sub>
 
 <details>
@@ -284,8 +284,9 @@ from `assets/data/duel-parity.csv`.</sub>
   won 49.78%, 49.73% and 49.78% (± 0.25) for opponent spreads of 0, 1.5 and 3 shots, while needing
   0.2 more shots per game. Games between strong shooters are rarely decided by a shot that trades
   expected shots for variance.
-- **A mean below 40 is not in sight.** From no search to the deepest search measured is 0.56 shots,
-  and each further step costs about seven times the last one's time for a tenth of a shot.
+- **A mean below 40 is not in sight.** From the greedy shooter to the default is 0.72 shots, the
+  cover rule included, and each further step in the search costs about seven times the last one's
+  time for a tenth of a shot.
 
 </details>
 
