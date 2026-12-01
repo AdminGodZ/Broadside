@@ -19,17 +19,17 @@
   "dependencies": {
     "@fontsource-variable/newsreader": "^5.3.0",
     "@fontsource/saira-stencil-one": "^5.3.0",
-    "@lucide/astro": "^1.77.0",
+    "@lucide/astro": "^1.83.0",
     "astro": "^7.4.13",
-    "simple-icons": "^16.38.0"
+    "simple-icons": "^16.38.1"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
     "@playwright/test": "1.65.1",
     "@tailwindcss/vite": "^4.3.5",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "subset-font": "^2.9.0",
     "tailwindcss": "^4.3.5",
-    "typescript": "^6.0.3"
+    "typescript": "^7.0.2"
   }
 }
