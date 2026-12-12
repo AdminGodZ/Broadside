@@ -310,9 +310,18 @@ fn shape(len: usize) -> &'static Shape {
 type Memo = HashMap<u128, (u32, bool)>;
 
 thread_local! {
-    /// Per ship length: what positions cost. True whatever the game, so it
-    /// is kept from move to move and from game to game.
+    /// Per ship length: what positions cost. Keep these across shots.
     static MEMO: RefCell<[Memo; LONGEST + 1]> = RefCell::default();
+}
+
+/// A lookup saves part of a move's node budget. Keep earlier games on the
+/// same worker from changing when the table fills or which searches finish.
+pub(super) fn new_game() {
+    MEMO.with_borrow_mut(|memos| {
+        for memo in memos {
+            memo.clear();
+        }
+    });
 }
 
 struct Search<'a> {
@@ -527,6 +536,18 @@ mod tests {
         // One placement: its two other cells.
         assert_eq!(finish_cost(3, [2, 0, 0, 0]), 2);
         assert_eq!(finish_cost(5, [0, 4, 0, 0]), 4);
+    }
+
+    #[test]
+    fn a_new_game_gets_the_same_search_budget_on_a_used_worker() {
+        let open = Bitboard(rectangle(4, 5).0 & !1);
+        new_game();
+        let fresh = best(open, 3, 100_000).unwrap();
+        assert!(fresh.opened > 0);
+        let warm = best(open, 3, 100_000).unwrap();
+        assert!(warm.opened < fresh.opened);
+        new_game();
+        assert_eq!(best(open, 3, 100_000), Some(fresh));
     }
 
     #[test]

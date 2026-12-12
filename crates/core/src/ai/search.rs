@@ -70,7 +70,11 @@ pub(crate) fn build(
     prior: Prior,
 ) -> Vec<World> {
     let unknown = k.unknown().0;
-    let mut logs: Vec<f64> = Vec::new();
+    let mut logs = if prior.is_none() {
+        Vec::new()
+    } else {
+        Vec::with_capacity(placements.len())
+    };
     let mut out: Vec<World> = placements
         .into_iter()
         .map(|(slots, layouts)| {
@@ -84,7 +88,9 @@ pub(crate) fn build(
                     }
                 }
             }
-            logs.push(log);
+            if !prior.is_none() {
+                logs.push(log);
+            }
             World {
                 ships,
                 all: ships.iter().fold(0, |a, m| a | m),
@@ -178,7 +184,8 @@ fn ranked(occ: &[f64; CELLS], or: u128) -> Vec<usize> {
     cells
 }
 
-/// Values by position: (tags of the surviving worlds XORed, hits standing).
+/// Values by position: (XOR of surviving world tags, hits standing), or
+/// (horizontal starts, vertical starts) for a single unhit ship.
 type Table = HashMap<(u128, u128), f64, BuildHasherDefault<Mix>>;
 
 pub struct Tree<'a> {
@@ -192,15 +199,15 @@ pub struct Tree<'a> {
     /// different order reach the same position; keying positions by their
     /// worlds lets the tables below recognize them.
     tags: Vec<u128>,
-    /// `value` of positions, without and with improvement.
-    values: [Table; 2],
+    /// Tables 0 and 1 hold ordinary positions without and with improvement.
+    /// Tables 2..=5 hold greedy hunts for a single unhit ship of that length.
+    values: [Table; 6],
+    unit_weights: bool,
     /// Scratch for `split`: the outcome per world.
     outcomes: Vec<u8>,
     /// Where the two-cell ship lies per world: its first cell, and whether
     /// it runs down (255 if it is sunk).
     small: Vec<(u8, bool)>,
-    /// Cells of the ships sunk before the search began.
-    sunk_len: u32,
 }
 
 /// Smaller positions are quicker to evaluate than to look up.
@@ -222,6 +229,7 @@ impl<'a> Tree<'a> {
             cfg,
             tags: (0..worlds.len()).map(tag).collect(),
             values: Default::default(),
+            unit_weights: worlds.iter().all(|w| w.weight == 1.0),
             outcomes: vec![0; worlds.len()],
             small: worlds
                 .iter()
@@ -235,12 +243,6 @@ impl<'a> Tree<'a> {
                     }
                 })
                 .collect(),
-            sunk_len: worlds.first().map_or(0, |w| {
-                (0..SHIPS)
-                    .filter(|&s| w.ships[s] == 0)
-                    .map(|s| LENGTHS[s] as u32)
-                    .sum()
-            }),
         }
     }
 
@@ -253,6 +255,26 @@ impl<'a> Tree<'a> {
         from: &[u32],
         to: &mut [u32],
     ) -> [usize; OUTCOMES + 1] {
+        // Until a ship is wounded no shot can sink it. Partition directly
+        // from the packed masks, keeping the input order in both groups
+        // so even floating-point ties are resolved as before.
+        if from.len() >= 16 && self.hunting(from, hits) {
+            let mut misses = 0;
+            let mut end = from.len();
+            let bit = 1u128 << x;
+            for &i in from {
+                let hit = (self.all[i as usize] & bit != 0) as usize;
+                to[misses] = i;
+                to[end - 1] = i;
+                misses += 1 - hit;
+                end -= hit;
+            }
+            to[misses..from.len()].reverse();
+            let mut cuts = [from.len(); OUTCOMES + 1];
+            cuts[0] = 0;
+            cuts[1] = misses;
+            return cuts;
+        }
         let mut cuts = [0usize; OUTCOMES + 1];
         for (&i, o) in from.iter().zip(self.outcomes.iter_mut()) {
             // Most worlds miss; only the others need a look at their ships.
@@ -468,7 +490,11 @@ impl<'a> Tree<'a> {
             }
             return;
         }
-        let cell = self.greedy_cell(x, hits, &s);
+        let cell = if s.forced != 0 {
+            s.forced.trailing_zeros() as usize
+        } else {
+            self.greedy_cell(x, hits, &s, &self.counts(x, hits))
+        };
         let cuts = self.split(cell, hits, x, y);
         for o in 0..OUTCOMES {
             let r = cuts[o]..cuts[o + 1];
@@ -479,26 +505,40 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// The greedy shot from the worlds in `x`: a forced cell, else the
-    /// likeliest, the lowest on ties (`ranked`'s first).
-    fn greedy_cell(&self, x: &[u32], hits: u128, s: &Summary) -> usize {
-        if s.forced != 0 {
-            return s.forced.trailing_zeros() as usize;
-        }
+    fn counts(&self, x: &[u32], hits: u128) -> [f64; CELLS] {
         let mut occ = [0.0; CELLS];
         for &i in x {
             for c in Bits(self.all[i as usize] & !hits) {
                 occ[c] += self.weight[i as usize];
             }
         }
-        if let Some(cover) = self.cover(x, hits) {
-            for c in Bits(cover & s.or) {
-                occ[c] += self.cfg.cover * s.weight;
+        occ
+    }
+
+    /// Likeliest cell with the cover bonus, lowest on ties. Keep the raw
+    /// counts intact for the position after a miss.
+    fn greedy_cell(&self, x: &[u32], hits: u128, s: &Summary, occ: &[f64; CELLS]) -> usize {
+        let cover = self.cover(x, hits).unwrap_or(0);
+        let bonus = self.cfg.cover * s.weight;
+        let mut best = (f64::NEG_INFINITY, 0);
+        for c in Bits(s.or) {
+            let score = if cover >> c & 1 != 0 {
+                occ[c] + bonus
+            } else {
+                occ[c]
+            };
+            if score > best.0 {
+                best = (score, c);
             }
         }
-        Bits(s.or).fold(s.or.trailing_zeros() as usize, |best, c| {
-            if occ[c] > occ[best] { c } else { best }
-        })
+        best.1
+    }
+
+    /// Every world has seen the same ships sink. Any extra hits must be
+    /// on ships still afloat.
+    fn hunting(&self, x: &[u32], hits: u128) -> bool {
+        let first = &self.worlds[x[0] as usize];
+        first.ships.iter().all(|&m| m & hits == 0 || m & !hits == 0)
     }
 
     /// While hunting with the two-cell ship afloat: the cells of a smallest
@@ -508,15 +548,7 @@ impl<'a> Tree<'a> {
             return None;
         }
         let first = &self.worlds[x[0] as usize];
-        if first.ships[SHIPS - 1] & !hits == 0 {
-            return None;
-        }
-        // Every world of a position has seen the same ships sink.
-        let sunk: u32 = (0..SHIPS)
-            .filter(|&s| first.ships[s] != 0 && first.ships[s] & !hits == 0)
-            .map(|s| LENGTHS[s] as u32)
-            .sum();
-        if hits.count_ones() != self.sunk_len + sunk {
+        if first.ships[SHIPS - 1] & !hits == 0 || !self.hunting(x, hits) {
             return None;
         }
         let (mut across, mut down) = (0u128, 0u128);
@@ -541,15 +573,75 @@ impl<'a> Tree<'a> {
             let r = cuts[o]..cuts[o + 1];
             if !r.is_empty() {
                 let h = advance(o, x, hits);
-                v += self.value(&mut y[r.clone()], &mut z[r.clone()], &mut t[r], h, true);
+                v += self.value(
+                    &mut y[r.clone()],
+                    &mut z[r.clone()],
+                    &mut t[r],
+                    h,
+                    true,
+                    None,
+                );
             }
         }
         v
     }
 
+    /// With just one ship left and no hits on it, the sunk ships and all
+    /// previous shots cease to matter. Record its possible starts by
+    /// direction. Multiple worlds can leave the same placement behind;
+    /// those multiplicities would be lost, so fall back to the full key.
+    fn hunt_key(&self, x: &[u32], hits: u128) -> Option<(u128, u128)> {
+        let first = &self.worlds[x[0] as usize];
+        if !first.ships.contains(&(first.all & !hits)) {
+            return None;
+        }
+        let (mut across, mut down) = (0u128, 0u128);
+        for &i in x {
+            let m = self.all[i as usize] & !hits;
+            let start = m.isolate_lowest_one();
+            if m & (start << 1) != 0 {
+                across |= start;
+            } else {
+                down |= start;
+            }
+        }
+        (across.count_ones() + down.count_ones() == x.len() as u32).then_some((across, down))
+    }
+
+    /// The best candidate after greedy continuations in every branch.
+    fn improved_cell(
+        &mut self,
+        x: &[u32],
+        y: &mut [u32],
+        z: &mut [u32],
+        hits: u128,
+        s: &Summary,
+        occ: &[f64; CELLS],
+    ) -> usize {
+        let mut best = (f64::INFINITY, 0);
+        for c in ranked(occ, s.or)
+            .into_iter()
+            .take(self.cfg.candidates.max(1))
+        {
+            let cuts = self.split(c, hits, x, y);
+            let mut v = 0.0;
+            for o in 0..OUTCOMES {
+                let r = cuts[o]..cuts[o + 1];
+                if !r.is_empty() {
+                    let h = advance(o, c, hits);
+                    v += self.value(&mut y[r.clone()], &mut z[r], &mut [], h, false, None);
+                }
+            }
+            if v < best.0 - 1e-9 * s.weight {
+                best = (v, c);
+            }
+        }
+        best.1
+    }
+
     /// Total shots to finish from the worlds in `x`, by the strongest policy
     /// the position's size allows. `y` and `z` are scratch of the same length;
-    /// all three are overwritten. With `improve` off, play is greedy (or
+    /// all three are overwritten. With `improve` off, play is greedy
     /// and `z` stays untouched.
     fn value(
         &mut self,
@@ -558,64 +650,60 @@ impl<'a> Tree<'a> {
         z: &mut [u32],
         hits: u128,
         improve: bool,
+        counts: Option<&mut [f64; CELLS]>,
     ) -> f64 {
+        if x.len() == 1 {
+            let i = x[0] as usize;
+            return self.weight[i] * (self.all[i] & !hits).count_ones() as f64;
+        }
         let (s, key) = self.scan(x, hits);
         if let Some(v) = s.settled() {
             return v;
         }
-        let key = (key, hits);
+        let left = (self.all[x[0] as usize] & !hits).count_ones() as usize;
+        if self.unit_weights && left == 1 && s.or.count_ones() as usize == x.len() {
+            // Each world needs a different final cell. Every order costs
+            // one shot in the first world, two in the second, and so on.
+            return (x.len() * (x.len() + 1) / 2) as f64;
+        }
+        if self.unit_weights && x.len() == 2 && s.and == 0 {
+            // The next shot distinguishes the worlds and misses in one.
+            return (2 * left + 1) as f64;
+        }
+        let (table, key) = if x.len() >= TABLE_MIN
+            && self.unit_weights
+            && (2..=5).contains(&left)
+            && (!improve || self.cfg.deep_worlds == 0)
+            && let Some(starts) = self.hunt_key(x, hits)
+        {
+            (left, starts)
+        } else {
+            (improve as usize, (key, hits))
+        };
         if x.len() >= TABLE_MIN
-            && let Some(&v) = self.values[improve as usize].get(&key)
+            && let Some(&v) = self.values[table].get(&key)
         {
             return v;
         }
-        let v = self.play_on(x, y, z, hits, improve, &s);
-        if x.len() >= TABLE_MIN && self.values[improve as usize].len() < TABLE_MAX {
-            self.values[improve as usize].insert(key, v);
-        }
-        v
-    }
 
-    /// `value` of a position that is not settled.
-    fn play_on(
-        &mut self,
-        x: &mut [u32],
-        y: &mut [u32],
-        z: &mut [u32],
-        hits: u128,
-        improve: bool,
-        s: &Summary,
-    ) -> f64 {
-        let cell = if s.forced == 0 && improve && x.len() <= self.cfg.deep_worlds {
-            let mut occ = [0.0; CELLS];
-            for &i in x.iter() {
-                for c in Bits(self.all[i as usize] & !hits) {
-                    occ[c] += self.weight[i as usize];
-                }
+        let mut local;
+        let occ = match counts {
+            Some(occ) => occ,
+            None => {
+                local = if s.forced == 0 {
+                    self.counts(x, hits)
+                } else {
+                    [0.0; CELLS]
+                };
+                &mut local
             }
-            {
-                let mut best = (f64::INFINITY, 0);
-                for c in ranked(&occ, s.or)
-                    .into_iter()
-                    .take(self.cfg.candidates.max(1))
-                {
-                    let cuts = self.split(c, hits, x, y);
-                    let mut v = 0.0;
-                    for o in 0..OUTCOMES {
-                        let r = cuts[o]..cuts[o + 1];
-                        if !r.is_empty() {
-                            let h = advance(o, c, hits);
-                            v += self.value(&mut y[r.clone()], &mut z[r], &mut [], h, false);
-                        }
-                    }
-                    if v < best.0 - 1e-9 * s.weight {
-                        best = (v, c);
-                    }
-                }
-                best.1
-            }
+        };
+        let cell = if s.forced != 0 {
+            s.forced.trailing_zeros() as usize
+        } else if improve && x.len() <= self.cfg.deep_worlds {
+            self.improved_cell(x, y, z, hits, &s, occ)
         } else {
-            self.greedy_cell(x, hits, s)
+            self.greedy_cell(x, hits, &s, occ)
         };
         let cuts = self.split(cell, hits, x, y);
         let mut total = s.weight;
@@ -624,13 +712,36 @@ impl<'a> Tree<'a> {
             if r.is_empty() {
                 continue;
             }
+            // On a miss most worlds survive. Subtract the discarded hits
+            // instead of counting the survivors again. Only unit weights:
+            // rounding after subtraction can change a tie under a prior.
+            let next = if o == 0 && self.unit_weights && r.len() >= 128 && r.len() > x.len() / 2 {
+                for &i in &y[r.end..] {
+                    for c in Bits(self.all[i as usize] & !hits) {
+                        occ[c] -= 1.0;
+                    }
+                }
+                Some(&mut *occ)
+            } else {
+                None
+            };
             let h = advance(o, cell, hits);
             total += if improve {
-                self.value(&mut y[r.clone()], &mut z[r.clone()], &mut x[r], h, true)
+                self.value(
+                    &mut y[r.clone()],
+                    &mut z[r.clone()],
+                    &mut x[r],
+                    h,
+                    true,
+                    next,
+                )
             } else {
                 // Two buffers suffice, and the caller's third must survive.
-                self.value(&mut y[r.clone()], &mut x[r], &mut [], h, false)
+                self.value(&mut y[r.clone()], &mut x[r], &mut [], h, false, next)
             };
+        }
+        if x.len() >= TABLE_MIN && self.values[table].len() < TABLE_MAX {
+            self.values[table].insert(key, total);
         }
         total
     }
@@ -1002,7 +1113,8 @@ mod tests {
                     let r = cuts[o]..cuts[o + 1];
                     if !r.is_empty() {
                         let h = advance(o, x, k.hits.0);
-                        by_tree += tree.value(&mut y[r.clone()], &mut z[r], &mut [], h, false);
+                        by_tree +=
+                            tree.value(&mut y[r.clone()], &mut z[r], &mut [], h, false, None);
                     }
                 }
                 assert_eq!(by_tree, by_rollout, "cell {x} in {k:?}");
@@ -1015,6 +1127,51 @@ mod tests {
                     .sum();
                 assert_eq!(by_world, by_rollout, "cell {x} in {k:?}");
             }
+        }
+    }
+
+    #[test]
+    fn hunting_partitions_and_cached_values_match_individual_worlds() {
+        // A Cruiser and Destroyer in four open rows. Enough worlds to
+        // update counts along the miss line and revisit single-ship hunts.
+        let actual = Layout::new([0, 40, 120, 80, 180]).unwrap();
+        let k = restricted(
+            actual,
+            ((1u128 << 40) - 1) << 60,
+            &[0, 1, 2, 3, 4, 20, 21, 22, 23, 40, 41, 42],
+        );
+        let mut w = worlds(&k, &Posterior::compute(&k), 5000, Prior::NONE).unwrap();
+        assert!(w.len() > 1000);
+        let idx: Vec<_> = (0..w.len() as u32).collect();
+        let mut ordered = vec![0; w.len()];
+        for weighted in [false, true] {
+            if weighted {
+                for (i, world) in w.iter_mut().enumerate() {
+                    world.weight = (1 + i % 7) as f64 / 8.0;
+                }
+            }
+            let mut tree = Tree::new(&w, cfg(0, 0));
+            for c in [60, 63, 74, 88, 99] {
+                let cuts = tree.split(c, k.hits.0, &idx, &mut ordered);
+                for o in 0..OUTCOMES {
+                    let expected = idx
+                        .iter()
+                        .copied()
+                        .filter(|&i| outcome(&w[i as usize], c, k.hits.0) == o);
+                    assert!(ordered[cuts[o]..cuts[o + 1]].iter().copied().eq(expected));
+                }
+                // finish plays out every shot without the value tables
+                // or incremental counts. after excludes the first shot.
+                let expected: f64 = tree
+                    .finish(c, k.hits.0)
+                    .iter()
+                    .zip(&w)
+                    .map(|(&n, world)| (n - 1) as f64 * world.weight)
+                    .sum();
+                assert_eq!(tree.after(c, k.hits.0, &idx), expected);
+            }
+            assert_eq!(!tree.values[2].is_empty(), !weighted);
+            assert_eq!(!tree.values[3].is_empty(), !weighted);
         }
     }
 
@@ -1039,7 +1196,7 @@ mod tests {
             let value = |solve, deep| {
                 let mut x: Vec<u32> = (0..n as u32).collect();
                 let (mut y, mut z) = (vec![0u32; n], vec![0u32; n]);
-                Tree::new(&w, cfg(solve, deep)).value(&mut x, &mut y, &mut z, k.hits.0, true)
+                Tree::new(&w, cfg(solve, deep)).value(&mut x, &mut y, &mut z, k.hits.0, true, None)
             };
             let greedy = value(0, 0);
             assert!(value(0, 300) <= greedy, "{k:?}");

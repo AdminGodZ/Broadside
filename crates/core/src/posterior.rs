@@ -18,8 +18,8 @@
 //! Counts per (ship, placement) fall out of the loops for free, and cell
 //! probabilities follow from those.
 
-use crate::bitboard::{Bits, CELLS, SIZE, grow8, neighbours4};
-use crate::fleet::{LENGTHS, SEGMENTS, SHIPS, SLOTS, THROUGH, starts};
+use crate::bitboard::{Bits, CELLS, NOT_COL0, NOT_COL9, SIZE, grow8, neighbours4};
+use crate::fleet::{LENGTHS, SEGMENTS, SHIPS, SLOTS, Ship, THROUGH, starts};
 use crate::game::Knowledge;
 use crate::symmetry::{self, CELL_MAP, SLOT_MAP};
 use std::collections::HashMap;
@@ -36,6 +36,10 @@ const TOTAL_APART: u64 = 3_851_502_784;
 const CACHE_MIN_LAYOUTS: u64 = 100_000_000;
 const CACHE_MAX_SHOTS: u32 = 24;
 const CACHE_CAPACITY: usize = 10_000;
+
+const CRUISER: usize = Ship::Cruiser.index();
+const SUBMARINE: usize = Ship::Submarine.index();
+const THREES: u8 = (1 << CRUISER) | (1 << SUBMARINE);
 
 type Cache = Mutex<HashMap<(Knowledge, Spacing), Arc<Posterior>>>;
 
@@ -121,7 +125,10 @@ impl Posterior {
         let p = match hit {
             Some(p) => p,
             None => {
-                let p = Arc::new(Self::compute_spaced(&canon, gap, threads));
+                let p = Arc::new(
+                    Self::after_miss(&canon, gap, threads)
+                        .unwrap_or_else(|| Self::compute_spaced(&canon, gap, threads)),
+                );
                 // Spaced counts are smaller for the same work: scale the
                 // bar by how many layouts the spacing leaves in all.
                 let bar = (CACHE_MIN_LAYOUTS as u128 * Self::total(gap) as u128
@@ -136,6 +143,33 @@ impl Posterior {
             }
         };
         p.untransform(t)
+    }
+
+    /// A miss rules out just the layouts that would have given a hit.
+    /// Before the first hit, no ship can sink, so this is one smaller
+    /// count: a ship must run through the shot instead of starting anywhere.
+    /// Any cached position one miss earlier works, in any orientation.
+    fn after_miss(k: &Knowledge, gap: Spacing, threads: usize) -> Option<Self> {
+        if k.hits.0 != 0 || threads > 1 {
+            return None;
+        }
+        for c in Bits(k.misses.0) {
+            let mut before = *k;
+            before.misses.0 &= !(1 << c);
+            let (canon, t) = symmetry::canonical(&before);
+            let cached = cache().lock().unwrap().get(&(canon, gap)).cloned();
+            if let Some(p) = cached {
+                let parent = p.untransform(t);
+                if parent.cells[c] == 0 {
+                    return Some(parent);
+                }
+                before.hits.0 |= 1 << c;
+                let hit = Self::compute_spaced(&before, gap, threads);
+                debug_assert_eq!(hit.layouts, parent.cells[c]);
+                return Some(parent.minus(&hit));
+            }
+        }
+        None
     }
 
     /// Layouts of an empty board that keep `gap` between their ships.
@@ -205,6 +239,18 @@ impl Posterior {
             .collect();
         let afloat = fixed.iter().fold(k.afloat_mask(), |m, f| m & !(1 << f.0));
         let layouts = s.sunk(&sunk, 0, 0, afloat);
+
+        // When neither three-cell ship was fixed or sunk, swapping their
+        // names preserves every constraint. `cover` counted both orders
+        // under one name. Split their combined counts evenly at every slot.
+        if afloat & THREES == THREES && k.hits.0 != 0 {
+            let (before, after) = s.w.split_at_mut(SUBMARINE);
+            for (a, b) in before[CRUISER].iter_mut().zip(&mut after[0]) {
+                debug_assert_eq!((*a + *b) % 2, 0);
+                *a = (*a + *b) / 2;
+                *b = *a;
+            }
+        }
 
         let mut cells = [0u64; CELLS];
         for (ship, w) in s.w.iter().enumerate() {
@@ -421,7 +467,7 @@ impl Solver {
     /// the ones around them that the spacing keeps clear of other ships.
     fn sunk(&mut self, list: &[(usize, Vec<u8>)], placed: u128, near: u128, afloat: u8) -> u64 {
         let Some(((ship, cands), rest)) = list.split_first() else {
-            return self.cover(near, self.hits & !placed, afloat);
+            return self.cover(near, self.hits & !placed, afloat, 1);
         };
         let mut z = 0;
         for &slot in cands {
@@ -437,9 +483,13 @@ impl Solver {
     }
 
     /// Assigns the uncovered hits to afloat ships, then counts the rest.
-    fn cover(&mut self, near: u128, uncovered: u128, afloat: u8) -> u64 {
+    fn cover(&mut self, near: u128, uncovered: u128, afloat: u8, copies: u64) -> u64 {
         if uncovered == 0 {
-            return self.free(!(self.misses | near) & crate::Bitboard::FULL.0, afloat);
+            return self.free(
+                !(self.misses | near) & crate::Bitboard::FULL.0,
+                afloat,
+                copies,
+            );
         }
         // Prune: the afloat ships must have room for every uncovered hit,
         // and each keeps at least one cell unhit.
@@ -451,6 +501,13 @@ impl Solver {
         let blocked = self.misses | near;
         let mut z = 0;
         for ship in Bits(afloat as u128) {
+            // Only branch on the Cruiser when both three-cell ships can
+            // cover this hit. Everything below it has a second labelling.
+            let copies = match ship {
+                SUBMARINE if afloat & THREES == THREES => continue,
+                CRUISER if afloat & THREES == THREES => 2,
+                _ => copies,
+            };
             let len = LENGTHS[ship];
             let t = THROUGH[len][h];
             for &slot in &t.slots[..t.n as usize] {
@@ -462,6 +519,7 @@ impl Solver {
                     near | self.gap.reach(m),
                     uncovered & !m,
                     afloat & !(1 << ship),
+                    copies,
                 );
                 self.w[ship][slot as usize] += c;
                 z += c;
@@ -471,7 +529,7 @@ impl Solver {
     }
 
     /// Ships in `afloat` placed anywhere inside `free`, touching no hit.
-    fn free(&mut self, free: u128, afloat: u8) -> u64 {
+    fn free(&mut self, free: u128, afloat: u8, copies: u64) -> u64 {
         // Fixed-size bookkeeping: this runs at every leaf of the search and
         // inside rollouts, so it must not allocate.
         let mut ships = [0usize; SHIPS];
@@ -481,7 +539,16 @@ impl Solver {
             k += 1;
         }
         if k == 0 {
-            return 1;
+            return copies;
+        }
+        if k == 1 {
+            let ship = ships[0];
+            let mut z = 0;
+            each(LENGTHS[ship], free, |slot, _| {
+                self.w[ship][slot] += copies;
+                z += copies;
+            });
+            return z;
         }
         let mut lens = [0usize; SHIPS];
         let mut n = [0u64; SHIPS];
@@ -568,12 +635,12 @@ impl Solver {
                 done |= 1 << len;
                 for &ship in ships[..k].iter().filter(|&&s| LENGTHS[s] == len) {
                     for (acc, &x) in self.w[ship].iter_mut().zip(local[pos].iter()) {
-                        *acc += x;
+                        *acc += copies * x;
                     }
                 }
             }
         }
-        z_total.unwrap_or(1)
+        copies * z_total.unwrap_or(1)
     }
 }
 
@@ -745,7 +812,7 @@ fn exec<const G: u8>(
         ($($a:literal $b:literal),*) => {
             match (inner[0], inner[1]) {
                 $(($a, $b) => with_inner!(pair_count::<$a, $b, G>),)*
-                _ => unreachable!("ship lengths are 2..=5"),
+                _ => unreachable!("inner ships are a subsequence of LENGTHS"),
             }
         };
     }
@@ -758,7 +825,8 @@ fn exec<const G: u8>(
             5 => with_inner!(count::<5>),
             _ => unreachable!("ship lengths are 2..=5"),
         },
-        _ => pair!(5 5, 5 4, 5 3, 5 2, 4 5, 4 4, 4 3, 4 2, 3 5, 3 4, 3 3, 3 2, 2 5, 2 4, 2 3, 2 2),
+        // The loops preserve fleet order, and only length 3 occurs twice.
+        _ => pair!(5 4, 5 3, 5 2, 4 3, 4 2, 3 3, 3 2),
     }
 }
 
@@ -865,99 +933,91 @@ fn pop(x: u128) -> u64 {
     x.count_ones() as u64
 }
 
-/// `COLUMNS[d + 6]`: the cells whose column, moved by `d`, is on the board.
-const COLUMNS: [u128; 13] = {
-    let mut t = [0u128; 13];
-    let mut d = 0;
-    while d < 13 {
-        let mut i = 0;
-        while i < CELLS {
-            let col = (i % SIZE) as i32 + d as i32 - 6;
-            if col >= 0 && col < SIZE as i32 {
-                t[d] |= 1 << i;
-            }
-            i += 1;
-        }
-        d += 1;
-    }
-    t
-};
-
-/// Pairs of a start in `sa` and a start in `sb` lying `dr` rows and `dc`
-/// columns further.
+/// Parallel ships with the second starting at or after the first along
+/// their direction. Count it once, at its start. A side neighbour overlaps
+/// the same projection, an end neighbour begins one cell past the end.
 #[inline(always)]
-fn pairs_at(sa: u128, sb: u128, dr: i32, dc: i32) -> u64 {
-    // Without the column mask a start would pair up with one in the next
-    // row, where the shifted column wraps around.
-    let sa = sa & COLUMNS[(dc + 6) as usize];
-    let off = dr * SIZE as i32 + dc;
-    pop(if off >= 0 {
-        sa & (sb >> off)
-    } else {
-        sa & (sb << -off)
-    })
-}
-
-/// Pairs of an `A`-ship and a `B`-ship inside `free` that break spacing `G`
-/// (1 = share a cell or an edge, 2 = also touch at a corner).
-///
-/// Whether two placements clash depends only on their directions and on
-/// where one starts relative to the other. Seen from a ship lying along its
-/// line from 0 to A - 1: a parallel ship in the same line clashes when it
-/// starts between -B and A, in a neighbouring line when it lies alongside
-/// (or, for `G` = 2, corner to corner). A crossing ship at position `x`
-/// along the line, starting `y` lines away, clashes when it reaches the
-/// line or its neighbours beside the ship, or the line itself just past an
-/// end (`G` = 2: its neighbours too).
-#[inline(always)]
-fn clashes<const A: usize, const B: usize, const G: u8>(
+fn parallel<const L: usize, const G: u8>(
     (ha, va): (u128, u128),
     (hb, vb): (u128, u128),
+    include_zero: bool,
 ) -> u64 {
-    let (a, b) = (A as i32, B as i32);
     let mut n = 0;
-    for across in -1..=1i32 {
-        let cut = (G == 1 && across != 0) as i32;
-        for along in -b + cut..=a - cut {
-            n += pairs_at(ha, hb, across, along) + pairs_at(va, vb, along, across);
+    let left = (vb >> 1) & NOT_COL9;
+    let right = (vb << 1) & NOT_COL0;
+    for i in 0..L {
+        if i == 0 && !include_zero {
+            continue;
+        }
+        let (h, v) = (ha << i, va << (SIZE * i));
+        n += pop(h & hb) + pop(v & vb);
+        if G != 0 {
+            n += pop(h & (hb << SIZE)) + pop(h & (hb >> SIZE));
+            n += pop(v & left) + pop(v & right);
         }
     }
-    for x in -1..=a {
-        let cut = (G == 1 && (x == -1 || x == a)) as i32;
-        for y in -b + cut..=1 - cut {
-            n += pairs_at(ha, vb, y, x) + pairs_at(va, hb, x, y);
+    if G != 0 {
+        let (h, v) = ((ha << L) & NOT_COL0, va << (SIZE * L));
+        n += pop(h & hb) + pop(v & vb);
+        if G == 2 {
+            n += pop(h & (hb << SIZE)) + pop(h & (hb >> SIZE));
+            n += pop(v & left) + pop(v & right);
         }
     }
     n
 }
 
-/// Placements of an `A`-ship and a `B`-ship inside `free` that keep spacing
-/// `G`: all pairs minus the pairs that break it. Without spacing (`G` = 0)
-/// those are the overlapping pairs: parallel ships overlap when their starts
-/// are within reach along the line; crossing ships share exactly one cell.
+/// Horizontal and vertical ships can cross at only one cell. Extend each
+/// by one cell at both ends to count contacts too. A corner contact uses
+/// an extension on both ships, an edge contact on exactly one.
 #[inline(always)]
-fn pair_count<const A: usize, const B: usize, const G: u8>(free: u128) -> u64 {
-    let (ha, va) = starts(A, free);
-    let (hb, vb) = starts(B, free);
-    let all = (pop(ha) + pop(va)) * (pop(hb) + pop(vb));
-    if G != 0 {
-        return all - clashes::<A, B, G>((ha, va), (hb, vb));
-    }
-    let mut ov = 0;
-    // Collinear: b starts d cells before (d < B) or after (d < A) a.
-    for d in 1..B {
-        ov += pop(ha & (hb << d)) + pop(va & (vb << (SIZE * d)));
-    }
-    for d in 0..A {
-        ov += pop(ha & (hb >> d)) + pop(va & (vb >> (SIZE * d)));
-    }
-    // Crossing: cell a + i (along a) equals cell b + j (along b).
-    for i in 0..A {
-        for j in 0..B {
-            ov += pop((ha << i) & (vb << (SIZE * j))) + pop((va << (SIZE * i)) & (hb << j));
+fn crossing<const H: usize, const V: usize, const G: u8>(h: u128, v: u128) -> u64 {
+    let (left, right) = ((h >> 1) & NOT_COL9, (h << H) & NOT_COL0);
+    let (up, down) = (v >> SIZE, v << (SIZE * V));
+    let mut n = 0;
+    for i in 0..H {
+        let row = h << i;
+        for j in 0..V {
+            n += pop(row & (v << (SIZE * j)));
+        }
+        if G != 0 {
+            n += pop(row & up) + pop(row & down);
         }
     }
-    all - ov
+    if G != 0 {
+        for j in 0..V {
+            let col = v << (SIZE * j);
+            n += pop(left & col) + pop(right & col);
+        }
+        if G == 2 {
+            n += pop(left & up) + pop(right & up) + pop(left & down) + pop(right & down);
+        }
+    }
+    n
+}
+
+/// All pairs minus those that overlap or violate the spacing. Shifts along
+/// a ship stay on the board by construction; only extensions past an end
+/// and shifts to a neighbouring column need a column mask.
+#[inline(always)]
+fn pair_count<const A: usize, const B: usize, const G: u8>(free: u128) -> u64 {
+    let a = starts(A, free);
+    let b = starts(B, free);
+    let na = pop(a.0) + pop(a.1);
+    let nb = pop(b.0) + pop(b.1);
+    let ab = parallel::<A, G>(a, b, false) + crossing::<A, B, G>(a.0, b.1);
+    if A == B {
+        // Swapping equal-length ships mirrors every offset and crossing.
+        // At offset zero only, the ordered pairs are already all present.
+        let sides = if G != 0 {
+            2 * (pop(a.0 & (a.0 << SIZE)) + pop(a.1 & (a.1 << 1) & NOT_COL0))
+        } else {
+            0
+        };
+        na * nb - 2 * ab - na - sides
+    } else {
+        na * nb - ab - parallel::<B, G>(b, a, true) - crossing::<B, A, G>(b.0, a.1)
+    }
 }
 
 #[cfg(test)]
@@ -1232,6 +1292,26 @@ mod tests {
                 assert_eq!(a.cells, b.cells);
                 assert_eq!(a.ships, b.ships);
             }
+        }
+    }
+
+    #[test]
+    #[ignore] // Dense opening positions are slow in debug builds.
+    fn subtracting_a_hit_preserves_every_placement_count() {
+        let mut k = Knowledge::new();
+        for c in [92, 88, 57, 23, 1] {
+            k.record(c, Outcome::Miss);
+        }
+        for gap in [Spacing::Free, Spacing::NoEdges, Spacing::Apart] {
+            Posterior::cached_spaced(&k, gap, 1);
+            let mut next = symmetry::map_knowledge(5, &k);
+            let c = CELL_MAP[5][46] as usize;
+            next.record(c, Outcome::Miss);
+            let fast = Posterior::after_miss(&next, gap, 1).unwrap();
+            let direct = Posterior::compute_spaced(&next, gap, 1);
+            assert_eq!(fast.layouts, direct.layouts);
+            assert_eq!(fast.cells, direct.cells);
+            assert_eq!(fast.ships, direct.ships);
         }
     }
 

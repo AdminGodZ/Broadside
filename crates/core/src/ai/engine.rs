@@ -556,6 +556,9 @@ impl Shooter for Broadside {
     }
 
     fn choose(&mut self, k: &Knowledge, rng: &mut Rng) -> usize {
+        if k.shots_fired() == 0 && self.search.last_nodes > 0 {
+            last::new_game();
+        }
         let p = Posterior::cached(k, self.threads);
         let unknown = k.unknown().0;
         if p.layouts == 0 {
