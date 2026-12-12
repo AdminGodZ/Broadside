@@ -272,8 +272,8 @@ pub(crate) fn hunt_times(layout: &Layout, shots: &[usize]) -> [f64; CELLS] {
     time
 }
 
-/// Equilibrium play that turns exploitative against opponents who keep
-/// looking in the same places.
+/// Vary how the Destroyer is protected, falling back on the placement
+/// game and the opponent's hunt history when the protection is read.
 ///
 /// A game lasts until the opponent has found the last ship, so what a
 /// layout is worth against a given way of searching is decided by its
@@ -293,6 +293,9 @@ pub(crate) fn hunt_times(layout: &Layout, shots: &[usize]) -> [f64; CELLS] {
 /// It learns only from shots actually fired: a game ends when either fleet
 /// is sunk, so the opponent's trace usually stops short of sinking ours.
 pub struct AdaptivePlacer {
+    /// Use a longer ship to shelter the Destroyer while that works.
+    pub guard: bool,
+    defence: super::formation::Defence,
     equilibrium: MixedPlacer,
     /// Per cell: the summed time (shots fired before it, as a share of the
     /// board) at which the opponent came to it while hunting, older games
@@ -337,6 +340,8 @@ impl Default for AdaptivePlacer {
 impl AdaptivePlacer {
     pub fn new() -> Self {
         Self {
+            guard: true,
+            defence: Default::default(),
             equilibrium: MixedPlacer::equilibrium(),
             late: [0.0; CELLS],
             games: 0.0,
@@ -463,7 +468,11 @@ impl Placer for AdaptivePlacer {
     }
 
     fn place(&mut self, rng: &mut Rng) -> Layout {
-        if self.hides(rng) {
+        if self.guard
+            && let Some(fleet) = self.defence.place(rng, self.games == 0.0)
+        {
+            fleet
+        } else if self.hides(rng) {
             self.hide(rng)
         } else {
             self.equilibrium.place(rng)
@@ -471,6 +480,9 @@ impl Placer for AdaptivePlacer {
     }
 
     fn learn(&mut self, layout: &Layout, opponent_shots: &[usize]) {
+        if self.guard {
+            self.defence.observe(layout, opponent_shots);
+        }
         if self.games > 0.0 {
             self.judge_game(layout, opponent_shots);
         }

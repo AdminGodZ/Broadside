@@ -71,13 +71,14 @@ pairs. All 30 billion layouts of an empty board, with exact per-cell odds, take 
 core. Early positions are cached up to board symmetry.
 </td></tr>
 <tr><td><b>Shooting</b></td><td>
-Fire at the likeliest cell until the ships still afloat have few enough joint placements to list
-(200,000 by default; every position with two ships left has fewer than 30,000). From there the
-engine searches. Each listed placement is a possible world, and a later position is just the subset
+Early on, a first hit on a short ship is worth extra. Finding the Destroyer early can save a
+long hunt at the end. The heat map still shows estimated hit chances.
+Once the ships afloat have few enough joint placements to list (200,000 by default), the engine
+searches. Each listed placement is a possible world, and a later position is just the subset
 of worlds that agree with the shots since, so whole lines of play are judged by splitting lists,
 with no further inference. The likeliest shots are compared by playing each to the end in every
-world; positions with few worlds left are solved outright. While it hunts with the two-cell ship
-still afloat, its shots keep to a smallest set of cells that touches every place that ship can be
+world. Positions with few worlds left are solved outright. With the two-cell ship still afloat,
+its shots favour a smallest set of cells that touches every place that ship can be
 (<a href="#hunting-the-smallest-ship">below</a>).
 </td></tr>
 <tr><td><b>A certain hit is not always right</b></td><td>
@@ -86,23 +87,24 @@ announces which sinking, and that can cost information. The engine takes a certa
 thinking only when the same ship holds that cell in every layout; otherwise the search decides.
 </td></tr>
 <tr><td><b>Placement</b></td><td>
-Tilted layouts: placements weighted per cell so ship occupancy hits a target between uniform and an
-inverted centre bias. Shooters that assume uniform placement hunt the centre first and pay for it.
-A single game uses an equilibrium mix of tilts, computed from the placement-game matrix, so even a
-shooter that expects it cannot exploit it. (An equilibrium of the measured matrix of tilts against
-shooters expecting a tilt, not of Battleship as a whole.)
+The Destroyer can lie between a longer ship and the rim, or between two longer ships. Once
+those ships sink, the strip they leave looks unpromising to a shooter hunting by probability.
+The placer varies both arrangements and keeps track of how often the opponent finds each one
+early. It also uses the earlier mix of tilted fleets and fleets hidden from the opponent's hunt.
+Against an opponent who consistently hunts on one checkerboard colour, it separates the ships
+and puts as many cells as possible on the other colour.
 </td></tr>
 <tr><td><b>Learning across a match</b></td><td>
-The shooter learns the opponent's placement habits by model selection (uniform, the tilt family,
-shrunk per-cell occupancy, each scored on predicting the next revealed fleet), so it gains against
-biased placers and loses nothing against uniform ones. It also notices an opponent who puts ships
-back where they lay before. The placer records when the opponent's hunting comes to each cell and
-places a fleet whose best-hidden ship would be found latest, or one from the equilibrium mix: after
-each game it checks which of the two would have lasted longer against the hunt as it came. The
-shooter in turn knows its own shots, so it keeps the record a hiding opponent would keep and looks
-where that record would send ships, once the opponent's fleets have borne it out
-(<a href="#opponents-who-hide-from-the-hunt">below</a>). Both learn only from what a real game shows:
-the fleet revealed at the end, and the shots actually fired before the game ended.
+The shooter learns cell preferences, repeated placements and whether the opponent hides ships
+where it usually hunts late. It also watches for Destroyers on the rim, in corners or beside
+longer ships. Once a guard is located, the shooter checks the strips alongside it. It estimates
+the likelihood of that formation from individual ship placement counts. This approximation is
+most reliable once the larger ships are pinned down.
+<br><br>
+A complete repeat of the previous fleet gets a separate test. Each matching observation makes
+a repeat likelier in proportion to how many random layouts the observation rules out. A single
+contradiction, including a different sinking report, rules it out. Both sides learn only from
+the fleet revealed at the end and the shots actually fired before the game ended.
 </td></tr>
 <tr><td><b>How the opponent spaces ships</b></td><td>
 Many players never let ships touch; some stack them on purpose. Every layout is one of three kinds:
@@ -117,6 +119,81 @@ measurable.
 </table>
 
 ## How strong is it
+
+### Match play since 0.2.0
+
+The current engine won **588 of 800 games (73.5% ± 1.7 percentage points)** against the previous
+strategy, in 80 matches of ten. Both sides used the full 200,000-placement search and learned
+between games. The new engine needed 43.83 shots on average against the earlier placement
+strategy. The earlier shooter needed 51.64 against the new one. As in other duels, the simulator
+plays both sides out for these averages and stops the learning record at the winning shot.
+
+Over 32 longer matches of 50, with both sides searching up to 3,000 placements, Broadside
+won 1,082 of 1,600 games (67.6% ± 1.3 points). Both the match length and search limit differ
+from the first run.
+
+With the new shooter held fixed at a 3,000-placement search, changing only Broadside's placer
+gave these results over 120 matches of ten per setting. The opposing bots placed uniformly.
+
+| Opposing shooter | Previous placer | New placer |
+|---|---:|---:|
+| Density | 73.8% wins | 81.4% wins |
+| Parity | 71.2% wins | 77.2% wins |
+
+A shooter that learns these formations can largely undo the advantage. With the new shooter
+on both sides and only the placement differing, the new placer won 461 of 900 games (51.2% ±
+1.7 points) against the earlier one over matches of ten. That result is consistent with a tie.
+
+Two paired checks isolate what the shooter learns, at the same 3,000-placement limit.
+
+| Opponent | Model switched off | Model on | Shots saved per game |
+|---|---:|---:|---:|
+| Always guards the Destroyer on the rim, 60 matches of ten | 53.46 | 40.12 | 13.34 ± 0.35 |
+| New fleet every three games, 80 matches of twelve | 28.79 | 26.56 | 2.22 ± 0.14 |
+
+The first row switches off formation learning. The second switches off the whole-fleet test
+while keeping the earlier per-ship model. These are deliberately patterned opponents.
+Against less predictable fleets the gains did not carry over. In 150 matches of ten per
+opponent at the same limit, the new shooter took 0.15 ± 0.18 more shots than the previous
+shooter on uniform fleets and 0.06 ± 0.18 more on the equilibrium mix. Both differences
+are within the sampling error.
+
+The early shooting rule weights a first hit on the Destroyer five times as much as a hit on
+a large ship and a first hit on either three-cell ship 1.5 times as much. While finishing a
+wounded ship the bonuses shrink to a tenth. Against uniform fleets the rule saved 0.096 ±
+0.037 shots per game at 3,000 placements (24,000 paired games). At full search the difference
+was 0.024 ± 0.105 (2,800 paired games), too small to resolve. Error bars are one standard
+error, computed between matches when players learn.
+
+The switches below reproduce the earlier strategy on the current counting and search code.
+For the earlier placer in the two bot comparisons, replace `--placer-a broadside` with
+`--placer-a broadside:guard=0`.
+
+```sh
+broadside duel broadside broadside:hunt=0,formations=0,replay=0 \
+  --placer-a broadside --placer-b broadside:guard=0 --match 10 --games 800 --seed 310012
+broadside duel broadside:exact=3000 broadside:exact=3000,hunt=0,formations=0,replay=0 \
+  --placer-a broadside --placer-b broadside:guard=0 --match 50 --games 1600 --seed 310013
+broadside duel broadside:exact=3000 broadside:exact=3000 \
+  --placer-a broadside --placer-b broadside:guard=0 --match 10 --games 900 --seed 310014
+broadside duel broadside:exact=3000 density --placer-a broadside --match 10 --games 1200 --seed 310015
+broadside duel broadside:exact=3000 parity --placer-a broadside --match 10 --games 1200 --seed 310015
+broadside compare broadside:exact=3000 broadside:exact=3000,formations=0 \
+  --placer guarded --match 10 --games 600 --seed 310016
+broadside compare broadside:exact=3000 broadside:exact=3000,replay=0 \
+  --placer repeat3 --match 12 --games 960 --seed 310017
+broadside compare broadside:exact=3000 broadside:exact=3000,hunt=0,formations=0,replay=0 \
+  --placer uniform --match 10 --games 1500 --seed 310020
+broadside compare broadside:exact=3000 broadside:exact=3000,hunt=0,formations=0,replay=0 \
+  --placer equilibrium --match 10 --games 1500 --seed 310021
+broadside compare broadside:exact=3000 broadside:exact=3000,hunt=0 --games 24000 --seed 19451
+broadside compare broadside broadside:hunt=0 --games 2800 --seed 19453
+```
+
+### Version 0.2.0 reference results
+
+The figures and example commands below through “Hiding the fleet” refer to the older engine.
+Use the corresponding release to reproduce them.
 
 Mean shots to sink a uniformly placed fleet, version 0.2.0, 100,000 games each unless noted:
 
@@ -290,7 +367,7 @@ from `assets/data/duel-parity.csv`.</sub>
 
 </details>
 
-### Hiding the fleet
+### Hiding the fleet in 0.2.0
 
 Broadside (search up to 3,000 placements) against the density bot, which places at random. Only
 Broadside's placement differs between the rows:
@@ -371,9 +448,12 @@ Run with `cargo run --release -p broadside -- <command>`.
   `samples`, `last`, `race`, `spread`, `cover`; see `Search` in `crates/core/src/ai/engine.rs`) or its
   starting beliefs about the opponent: spacing (`apart`, `corners` in percent, `weight` in tenths of
   a game), reusing fleets (`repeats` in thousandths) and hiding from the hunt (`hide` in
-  thousandths; `hide=0` turns the model off).
+  thousandths; `hide=0` turns the model off). Use `hunt=0` to disable short-ship bonuses and restore
+  the earlier cover rule, `formations=0` to disable learning the Destroyer formations, and
+  `replay=0` to keep only the earlier per-ship repeat model.
 - **Placers:** `broadside` (`broadside:KEY=N,...` to tune it: `judge`, `recall`, `fade`, `top`; see
-  `AdaptivePlacer`), `equilibrium`, `uniform`, `tiltA`, `mix:A=P,...`, and for testing the
+  `AdaptivePlacer`, with `guard=0` for the earlier placement policy), `guarded` (always shelter
+  the Destroyer on the rim), `equilibrium`, `uniform`, `tiltA`, `mix:A=P,...`, and for testing the
   spacing belief `spaced` (no ships touch), `clumped` (every ship lies against another), `swapN`
   (spaced and clumped in turn, N games each) and `contrary` (always the kind of fleet the engine
   expects least); `repeat` and `repeatN` (one fleet for the whole match, or a new one every N
@@ -426,14 +506,10 @@ it with `cd site && npm install && npm run dev`. `npm run test:e2e` plays the bu
       model of opponents who reuse a fleet
 - [x] A shooter that expects an opponent to hide from its hunt, and a placer that notices a shooter
       who does
-- [ ] Short matches between two engines that both expect hiding: the equilibrium mix alone is 0.6
-      shots harder to shoot at than the default placer (see "Hiding the fleet")
-- [ ] Speed with a learned belief: early positions are then no longer shared between games, and a
-      game takes 20 to 40 ms on 24 cores instead of 5
-- [ ] Counting a hit by the ship it finds: with the cover rule and search up to 3,000 placements,
-      weighting the Destroyer five times and the three-cell ships one and a half times saved a
-      further 0.07 ± 0.05 shots, and a small cover bonus while finishing a ship 0.03 ± 0.04. Not
-      settled either way
+- [x] A placer that shelters the Destroyer and adapts to checkerboard hunters, and a shooter
+      that learns the opponent's formations and tests for a repeated fleet during play
+- [x] Count first hits according to the ship found and keep some cover pressure while targeting
+- [ ] Reduce the cost of learned beliefs when few opening positions are shared between games
 - [ ] An exact prior-weighted posterior before the search starts
 - [ ] A shooter that tracks a mixed placer within a game
 - [ ] Tests against outside engines and human players

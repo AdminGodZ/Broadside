@@ -3,6 +3,7 @@
 pub mod baseline;
 pub mod cover;
 pub mod engine;
+mod formation;
 pub mod habits;
 pub mod hiding;
 pub mod last;
@@ -190,7 +191,7 @@ impl Placer for ContraryPlacer {
 
 pub const SHOOTERS: &[&str] = &[
     "broadside",
-    "broadside:KEY=N,... (exact, cands, solve, nodes, deep, afloat, samples, last, race, spread, cover; apart, corners, weight, repeats, hide)",
+    "broadside:KEY=N,... (exact, cands, solve, nodes, deep, afloat, samples, last, race, spread, cover, hunt, formations, replay; apart, corners, weight, repeats, hide)",
     "greedy",
     "density",
     "NAME@tiltA (expects tiltA placement)",
@@ -200,12 +201,13 @@ pub const SHOOTERS: &[&str] = &[
 ];
 pub const PLACERS: &[&str] = &[
     "broadside",
-    "broadside:KEY=N,... (fade, top, judge, recall)",
+    "broadside:KEY=N,... (fade, top, judge, recall, guard)",
     "lateness (the adaptive placer before it hid ship by ship)",
     "equilibrium",
     "uniform",
     "spaced",
     "clumped",
+    "guarded",
     "swapN (spaced and clumped in turn, N games each)",
     "repeat, repeatN (the same fleet every game, or for N games at a time)",
     "contrary (the kind of fleet the engine expects least; contraryN against weight=N)",
@@ -235,6 +237,9 @@ fn engine(name: &str) -> Option<engine::Broadside> {
         let v: usize = v.parse().ok()?;
         match key {
             "apart" => apart = Some(v as f64 / 100.0),
+            "replay" => s.replay = v != 0,
+            "formations" => s.formations = v != 0,
+            "hunt" => s.hunt = v != 0,
             // The cover rule's bonus, in points of a hit's chance.
             "cover" => s.cover = v as f64 / 100.0,
             "corners" => corners = Some(v as f64 / 100.0),
@@ -307,6 +312,7 @@ pub fn placer(name: &str) -> Option<Box<dyn Placer>> {
         "uniform" => Box::new(UniformPlacer),
         "spaced" => Box::new(SpacedPlacer),
         "clumped" => Box::new(ClumpedPlacer),
+        "guarded" => Box::new(formation::Guarded),
         "contrary" => Box::new(ContraryPlacer::new(habits::Habits::GAMES)),
         // contraryN: against an engine set to weight=N.
         n if n.starts_with("contrary") => {
@@ -336,6 +342,7 @@ pub fn placer(name: &str) -> Option<Box<dyn Placer>> {
                 let (key, v) = setting.split_once('=')?;
                 let v: u64 = v.parse().ok()?;
                 match key {
+                    "guard" => p.guard = v != 0,
                     "fade" => p.fade = v as f64 / 100.0,
                     "top" => p.top = v,
                     // Lead (thousandths of the board) at which hiding is

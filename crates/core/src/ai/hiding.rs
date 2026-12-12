@@ -222,7 +222,10 @@ mod tests {
 
     #[test]
     fn a_hider_is_recognized() {
-        let h = watch(&mut AdaptivePlacer::new(), 30, 1);
+        let mut placer = AdaptivePlacer::new();
+        // Exercise the opponent that hides from our shot history.
+        placer.guard = false;
+        let h = watch(&mut placer, 30, 1);
         assert!(h.trust() > 0.9, "{}", h.trust());
         assert!(h.weights().is_some());
     }

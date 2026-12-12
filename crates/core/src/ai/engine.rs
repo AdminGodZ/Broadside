@@ -88,10 +88,16 @@ pub struct Search {
     /// How far, in tenths of a shot, the opponent may stray from the
     /// rollouts' estimate.
     pub spread: usize,
-    /// While hunting with the Destroyer afloat, a cell of a smallest cover
-    /// of its places counts as if its chance of a hit were this much
-    /// higher (0 = no cover rule; see `cover`).
+    /// Base bonus for a cell of a smallest cover of the Destroyer's
+    /// places (0 = no cover rule). Scaled before search when hunt is on.
     pub cover: f64,
+    /// Before the search, prefer a first hit on a short ship and retain
+    /// some cover pressure while resolving other hits.
+    pub hunt: bool,
+    /// Learn whether the opponent hides the Destroyer along the rim or next to a larger ship.
+    pub formations: bool,
+    /// Test for an exact replay of the previous fleet during play.
+    pub replay: bool,
 }
 
 pub struct Broadside {
@@ -129,6 +135,7 @@ pub struct Learner {
     games: u32,
     scores: Vec<f64>,
     targets: Vec<[f64; CELLS]>,
+    formations: super::formation::Formations,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -184,6 +191,7 @@ impl Learner {
                 })
                 .collect();
         }
+        self.formations.observe(layout);
         let occupied = layout.occupied();
         for i in 0..MODELS.len() {
             let p = self.predict(i, &u);
@@ -237,6 +245,9 @@ impl Broadside {
                 race: 0,
                 spread: 15,
                 cover: 0.1,
+                hunt: true,
+                formations: true,
+                replay: true,
             },
             prior: None,
             learner: Some(Learner::default()),
@@ -251,7 +262,7 @@ impl Broadside {
     /// everything it has learned about the opponent (0 for shot cells).
     pub fn chances(&self, k: &Knowledge) -> [f64; CELLS] {
         let p = Posterior::cached(k, self.threads);
-        let slots = self.slots();
+        let slots = self.slots(k, &p);
         let prior = Prior {
             tilt: self.prior.as_deref(),
             slots: slots.as_deref(),
@@ -270,13 +281,25 @@ impl Broadside {
         for c in (0..CELLS).filter(|&c| unknown.has(c) && total > 0.0) {
             out[c] = (scores[c] / total).min(1.0);
         }
+        if self.search.replay
+            && let Some((mask, odds)) = self.repeats.replay(k, &p)
+        {
+            for c in Bits(unknown.0) {
+                out[c] = (out[c] + odds * ((mask >> c & 1) as f64)) / (1.0 + odds);
+            }
+        }
         out
     }
 
     /// What the opponent's habits with single ships (putting them back, or
     /// where we look late) make of each ship's places; `None` for nothing.
-    fn slots(&self) -> Option<Arc<SlotWeights>> {
-        match (self.repeats.weights(), self.hiding.weights()) {
+    fn slots(&self, k: &Knowledge, p: &Posterior) -> Option<Arc<SlotWeights>> {
+        let repeats = if self.search.replay && self.repeats.whole_only() {
+            None
+        } else {
+            self.repeats.weights()
+        };
+        let mut slots = match (repeats, self.hiding.weights()) {
             (Some(a), Some(b)) => {
                 let mut sum = *a;
                 for (x, y) in sum.iter_mut().flatten().zip(b.iter().flatten()) {
@@ -285,7 +308,20 @@ impl Broadside {
                 Some(Arc::new(sum))
             }
             (a, b) => a.or(b),
+        };
+        if self.search.formations
+            && !k.is_sunk(Ship::Destroyer)
+            && let Some(l) = &self.learner
+            && let Some(row) = l.formations.weights(p)
+        {
+            let weights = Arc::make_mut(
+                slots.get_or_insert_with(|| Arc::new([[0.0; crate::fleet::SLOTS]; SHIPS])),
+            );
+            for (v, add) in weights[Ship::Destroyer.index()].iter_mut().zip(row) {
+                *v += add;
+            }
         }
+        slots
     }
 
     /// The belief about the opponent's spacing now; `None` while it is what
@@ -303,6 +339,7 @@ impl Broadside {
                 max_afloat: 0,
                 last_nodes: 0,
                 cover: 0.0,
+                hunt: false,
                 ..Self::new().search
             },
             ..Self::new()
@@ -341,13 +378,40 @@ pub fn occupied_outcomes(k: &Knowledge, cell: usize) -> Vec<Outcome> {
 /// prior). Only a placement's unshot cells count: every consistent layout
 /// holds all the hit cells, so their weight says nothing.
 pub fn cell_scores(p: &Posterior, prior: Prior, k: &Knowledge) -> [f64; CELLS] {
-    if prior.is_none() {
-        return p.cells.map(|c| c as f64);
-    }
+    shot_scores(p, prior, k, 0.0)
+}
+
+/// The first hit on a short ship saves a long hunt later. A placement
+/// already hit gets no bonus. Use the same distribution as the heat map,
+/// including any opponent prior, and apply the bonus after normalization.
+pub(super) fn shot_scores(p: &Posterior, prior: Prior, k: &Knowledge, focus: f64) -> [f64; CELLS] {
     let unknown = k.unknown().0;
-    let mut out = [0.0; CELLS];
+    let mut out = if prior.is_none() {
+        p.cells.map(|n| n as f64)
+    } else {
+        [0.0; CELLS]
+    };
     for ship in Bits(k.afloat_mask() as u128) {
         let (len, w) = (LENGTHS[ship], &p.ships[ship]);
+        let bonus = focus
+            * match len {
+                2 => 4.0,
+                3 => 0.5,
+                _ => 0.0,
+            };
+        if prior.is_none() {
+            if bonus > 0.0 {
+                for (slot, &count) in w.iter().enumerate().filter(|&(_, &n)| n != 0) {
+                    let m = SEGMENTS[len][slot];
+                    if m & k.hits.0 == 0 {
+                        for c in Bits(m) {
+                            out[c] += bonus * count as f64;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         let log = |slot: usize| prior.ln_weight(ship, slot, unknown);
         let live = || (0..w.len()).filter(|&slot| w[slot] > 0);
         let top = live().map(log).fold(f64::NEG_INFINITY, f64::max);
@@ -355,8 +419,12 @@ pub fn cell_scores(p: &Posterior, prior: Prior, k: &Knowledge) -> [f64; CELLS] {
             .map(|slot| w[slot] as f64 * (log(slot) - top).exp())
             .sum();
         for slot in live() {
-            let v = w[slot] as f64 * (log(slot) - top).exp() / z;
-            for c in Bits(SEGMENTS[len][slot] & unknown) {
+            let m = SEGMENTS[len][slot];
+            let mut v = w[slot] as f64 * (log(slot) - top).exp() / z;
+            if m & k.hits.0 == 0 {
+                v *= 1.0 + bonus;
+            }
+            for c in Bits(m & unknown) {
                 out[c] += v;
             }
         }
@@ -574,12 +642,23 @@ impl Shooter for Broadside {
         if let Some(c) = forced {
             return c;
         }
-        let slots = self.slots();
+        let s = self.search;
+        let replay = if s.replay {
+            self.repeats.replay(k, &p)
+        } else {
+            None
+        };
+        if let Some((mask, odds)) = replay
+            && odds >= 1.0
+        {
+            // Probe a cell that also has good support if the fleet is new.
+            return best_random(mask & unknown, &p.cells.map(|w| w as f64), rng);
+        }
+        let slots = self.slots(k, &p);
         let prior = Prior {
             tilt: self.prior.as_deref(),
             slots: slots.as_deref(),
         };
-        let s = self.search;
         // One ship left and no hit on it: every placement in the unshot
         // cells is as likely as any other, and the best order to try them
         // can be found outright.
@@ -609,41 +688,61 @@ impl Shooter for Broadside {
                 None => tree.choose(k.hits.0, self.threads),
             };
         }
-        let mut scores = match &mix {
-            Some(m) => m.scores(prior, k),
-            None => cell_scores(&p, prior, k),
-        };
-        // Greedy takes a certain hit before anything else.
-        let pool = if certain != 0 { certain } else { unknown };
-        // Hunting the Destroyer is a covering problem (see `cover`): a
-        // shot on a smallest cover of the places still open to it is worth
-        // more than its chance of a hit says. Worth a fixed amount of that
-        // chance, so a cell that a learned belief makes far likelier than
-        // the rest is still shot first.
         let sunk_len: u32 = (0..SHIPS)
             .filter(|&s| k.sunk[s].is_some())
             .map(|s| LENGTHS[s] as u32)
             .sum();
         let hunting = k.hits.count() == sunk_len;
-        if s.cover > 0.0 && hunting && k.sunk[SHIPS - 1].is_none() {
-            let live = &mix.as_ref().map_or(&p, |m| &m.support).ships[SHIPS - 1];
-            let (mut across, mut down) = (0u128, 0u128);
-            for c in Bits(unknown) {
-                if live[2 * c] > 0 {
-                    across |= 1 << c;
-                }
-                if live[2 * c + 1] > 0 {
-                    down |= 1 << c;
+        let focus = if !s.hunt || certain != 0 {
+            0.0
+        } else if hunting {
+            1.0
+        } else {
+            0.1
+        };
+        // With no prior the scores are counts. With a prior they are
+        // normalized within each spacing class, just as in `chances`.
+        let (mut scores, whole) = match (&mix, prior.is_none()) {
+            (Some(m), _) => (m.shot_scores(prior, k, focus), m.weight()),
+            (None, false) => (shot_scores(&p, prior, k, focus), 1.0),
+            (None, true) => (shot_scores(&p, prior, k, focus), p.layouts as f64),
+        };
+        let pool = if certain != 0 { certain } else { unknown };
+        // Even while following a hit, prefer a probe that also rules out
+        // places for an untouched Destroyer. Scale the bonus by the chance
+        // that the Destroyer is still untouched.
+        if s.cover > 0.0 && (hunting || s.hunt) && k.sunk[SHIPS - 1].is_none() && certain == 0 {
+            let support = mix.as_ref().map_or(&p, |m| &m.support);
+            let live = &support.ships[SHIPS - 1];
+            let (mut across, mut down, mut unhit) = (0u128, 0u128, 0u64);
+            for (slot, &n) in live.iter().enumerate().filter(|&(_, &n)| n > 0) {
+                if SEGMENTS[2][slot] & k.hits.0 == 0 {
+                    unhit += n;
+                    if slot % 2 == 0 {
+                        across |= 1 << (slot / 2);
+                    } else {
+                        down |= 1 << (slot / 2);
+                    }
                 }
             }
-            // What a score of one whole chance is (as in `chances`).
-            let whole = match (&mix, prior.is_none()) {
-                (Some(m), _) => m.weight(),
-                (None, false) => 1.0,
-                (None, true) => p.layouts as f64,
+            let scale = if !s.hunt {
+                1.0
+            } else if hunting {
+                1.5
+            } else {
+                0.8 * unhit as f64 / support.layouts as f64
             };
             for c in Bits(super::cover::cover_cells(across, down)) {
-                scores[c] += s.cover * whole;
+                scores[c] += s.cover * scale * whole;
+            }
+        }
+        // Leave ties alone until a replay has at least one chance in a
+        // hundred against a fresh fleet.
+        if let Some((mask, odds)) = replay
+            && odds >= 0.01
+        {
+            for c in Bits(mask & pool) {
+                scores[c] += odds * whole;
             }
         }
         let sample = mix.is_none() && s.samples >= 2;
@@ -702,6 +801,58 @@ mod tests {
             ..Broadside::new()
         };
         assert_eq!(e.choose(&k, &mut Rng::new(1)), 45);
+    }
+
+    #[test]
+    fn short_ship_bonuses_only_apply_to_unwounded_placements() {
+        let mut k = Knowledge::new();
+        k.record(41, Outcome::Hit);
+        let mut p = Posterior {
+            layouts: 2,
+            cells: [0; CELLS],
+            ships: Box::new([[0; crate::fleet::SLOTS]; SHIPS]),
+        };
+        // Destroyer at E2:E3 in one layout, G2:G3 in the other.
+        p.ships[Ship::Destroyer.index()][82] = 1;
+        p.ships[Ship::Destroyer.index()][122] = 1;
+        for c in [41, 42, 61, 62] {
+            p.cells[c] = 1;
+        }
+        let mut theta = [0.0; CELLS];
+        theta[61] = 2f64.ln();
+        let tilt = Tilt::from_theta(theta);
+        for prior in [
+            Prior::NONE,
+            Prior {
+                tilt: Some(&tilt),
+                slots: None,
+            },
+        ] {
+            let plain = cell_scores(&p, prior, &k);
+            let bonus = shot_scores(&p, prior, &k, 1.0);
+            assert_eq!(plain[42], bonus[42]);
+            assert_eq!(5.0 * plain[61], bonus[61]);
+            assert_eq!(5.0 * plain[62], bonus[62]);
+        }
+    }
+
+    #[test]
+    fn heat_reports_probability_without_the_hunting_bonus() {
+        let (k, _) = one_miss();
+        let e = Broadside::new();
+        let p = Posterior::cached(&k, 1);
+        let heat = e.chances(&k);
+        for (c, chance) in heat.iter().enumerate() {
+            assert_eq!(*chance, p.prob(c));
+        }
+        let mut replay = Broadside::new();
+        let l = Layout::new([0, 40, 80, 120, 160]).unwrap();
+        replay.repeats.prior = 0.2;
+        replay.repeats.observe(&l);
+        let heat = replay.chances(&k);
+        assert!(heat[0] > p.prob(0));
+        assert_eq!(heat[44], 0.0);
+        assert!((heat.iter().sum::<f64>() - 17.0).abs() < 1e-9);
     }
 
     #[test]
