@@ -9,7 +9,7 @@
 //! stays out of the way, and one who stops repeating is believed again
 //! after a game or two.
 
-use crate::fleet::{SHIPS, SLOTS};
+use crate::fleet::{FLEET, SHIPS, SLOTS};
 use crate::game::{Knowledge, Layout};
 use crate::posterior::Posterior;
 use std::sync::Arc;
@@ -38,6 +38,10 @@ pub struct Repeats {
     /// The games behind `seen`, faded alike.
     games: f64,
     scores: [f64; VIEWS],
+    last: Option<Layout>,
+    /// Faded counts of complete copies and partial repeats.
+    copies: f64,
+    partial: f64,
     /// Belief, before any fleet is seen, that the opponent repeats.
     pub prior: f64,
 }
@@ -58,6 +62,9 @@ impl Repeats {
             seen: Box::new([[0.0; SLOTS]; SHIPS]),
             games: 0.0,
             scores: [0.0; VIEWS],
+            last: None,
+            copies: 0.0,
+            partial: 0.0,
             prior: Self::PRIOR,
         }
     }
@@ -102,7 +109,15 @@ impl Repeats {
     /// A fleet of the opponent came to light.
     pub fn observe(&mut self, layout: &Layout) {
         let u = Self::uniform();
-        if self.games > 0.0 {
+        if let Some(last) = self.last {
+            let same = last
+                .slots
+                .iter()
+                .zip(layout.slots)
+                .filter(|&(a, b)| *a == b)
+                .count();
+            self.copies = self.copies * FADE + (same == SHIPS) as u8 as f64;
+            self.partial = self.partial * FADE + (1..SHIPS).contains(&same) as u8 as f64;
             for i in 0..VIEWS {
                 let gain: f64 = (0..SHIPS)
                     .map(|s| self.ratio(i, s, layout.slots[s] as usize, &u).ln())
@@ -110,6 +125,7 @@ impl Repeats {
                 self.scores[i] = (self.scores[i] + gain).clamp(SCORE.0, SCORE.1);
             }
         }
+        self.last = Some(*layout);
         for x in self.seen.iter_mut().flatten() {
             *x *= FADE;
         }
@@ -117,6 +133,39 @@ impl Repeats {
         for (s, &slot) in layout.slots.iter().enumerate() {
             self.seen[s][slot as usize] += 1.0;
         }
+    }
+
+    /// Odds of an exact replay versus a fresh, uniform fleet. For a replay
+    /// the reports so far have likelihood one or zero. For a fresh fleet
+    /// the likelihood is the fraction of all layouts still possible.
+    /// This lets a few matching shots reveal a repeat in the second game.
+    pub(super) fn replay(&self, k: &Knowledge, p: &Posterior) -> Option<(u128, f64)> {
+        let last = self.last?;
+        let mask = last.occupied().0;
+        if self.prior <= 0.0 || p.layouts == 0 || mask & k.misses.0 != 0 || k.hits.0 & !mask != 0 {
+            return None;
+        }
+        for ship in FLEET {
+            let m = last.ship(ship);
+            match k.sunk[ship.index()] {
+                Some(s) if !m.has(s.cell as usize) || m.0 & !s.hits.0 != 0 => return None,
+                None if m.0 & !k.hits.0 == 0 => return None,
+                _ => {}
+            }
+        }
+        // The first game had nothing to copy. The sum of the weights of
+        // the transitions is the games' sum with that oldest term removed.
+        let transitions = (self.games - 1.0) / FADE;
+        let prior = ((self.prior + self.copies) / (1.0 + transitions)).min(1.0 - f64::EPSILON);
+        let odds = prior / (1.0 - prior)
+            * (Posterior::total(crate::posterior::Spacing::Free) as f64 / p.layouts as f64);
+        Some((mask, odds))
+    }
+
+    /// When the opponent copies all or nothing, let the replay hypothesis
+    /// account for it. A refuted fleet should then lose all its weight.
+    pub(super) fn whole_only(&self) -> bool {
+        self.copies > 0.1 && self.copies > 2.0 * self.partial
     }
 
     /// What is expected of the next fleet, as ln weights per ship and slot;
@@ -147,6 +196,53 @@ impl Repeats {
 mod tests {
     use super::*;
     use crate::rng::Rng;
+
+    #[test]
+    fn replay_odds_follow_the_reports_including_sinking_identity() {
+        use crate::fleet::Ship;
+        use crate::game::Outcome;
+        let last = Layout::new([0, 40, 80, 120, 160]).unwrap();
+        let mut r = Repeats::new();
+        let mut k = Knowledge::new();
+        let p = Posterior::cached(&k, 1);
+        assert!(r.replay(&k, &p).is_none());
+        r.observe(&last);
+        let (_, odds) = r.replay(&k, &p).unwrap();
+        assert!((odds - r.prior / (1.0 - r.prior)).abs() < 1e-12);
+
+        // The same hits could sink either three-cell ship, but only one
+        // report fits this particular fleet.
+        for c in [40, 41] {
+            k.record(c, Outcome::Hit);
+        }
+        let mut wrong = k;
+        wrong.record(42, Outcome::Sunk(Ship::Submarine));
+        let q = Posterior::compute(&wrong);
+        assert!(q.layouts > 0);
+        assert!(r.replay(&wrong, &q).is_none());
+        k.record(42, Outcome::Sunk(Ship::Cruiser));
+        let q = Posterior::compute(&k);
+        let (_, updated) = r.replay(&k, &q).unwrap();
+        assert!((updated / odds - p.layouts as f64 / q.layouts as f64).abs() < 1e-9);
+        k.record(80, Outcome::Miss);
+        assert!(r.replay(&k, &Posterior::compute(&k)).is_none());
+    }
+
+    #[test]
+    fn replay_can_be_disabled_and_long_streaks_keep_finite_odds() {
+        let last = Layout::new([0, 40, 80, 120, 160]).unwrap();
+        let mut r = Repeats::new();
+        let k = Knowledge::new();
+        let p = Posterior::cached(&k, 1);
+        r.prior = 0.2;
+        for _ in 0..100 {
+            r.observe(&last);
+        }
+        let (_, odds) = r.replay(&k, &p).unwrap();
+        assert!(r.whole_only() && odds.is_finite() && odds > 1.0);
+        r.prior = 0.0;
+        assert!(r.replay(&k, &p).is_none());
+    }
 
     #[test]
     fn a_fleet_shown_twice_is_expected_again() {

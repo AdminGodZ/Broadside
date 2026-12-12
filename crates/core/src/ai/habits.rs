@@ -14,7 +14,7 @@
 //! weights by itself. A belief in spaced fleets that the hits contradict
 //! simply drops out of the mix.
 
-use super::engine::{Prior, cell_scores};
+use super::engine::{Prior, shot_scores};
 use super::search::{self, World};
 use crate::bitboard::CELLS;
 use crate::fleet::SHIPS;
@@ -188,19 +188,32 @@ impl Mix {
         }
     }
 
+    // Only the counts are needed for mixing. Avoid constructing a full
+    // per-slot posterior for each kind on every shot.
+    fn counts(&self) -> [u64; KINDS] {
+        let [free, edges, apart] = &self.nested;
+        [
+            apart.layouts,
+            edges.layouts - apart.layouts,
+            free.layouts - edges.layouts,
+        ]
+    }
+
     /// Weight of all the layouts the belief allows, in layouts under
     /// uniform placement.
     pub fn weight(&self) -> f64 {
-        (0..KINDS)
-            .map(|kind| self.density[kind] * Self::kind(&self.nested, kind).layouts as f64)
+        self.density
+            .iter()
+            .zip(self.counts())
+            .map(|(w, n)| w * n as f64)
             .sum()
     }
 
     /// The chance of each kind given what is known.
     pub fn kinds(&self) -> [f64; KINDS] {
         let mut out = [0.0; KINDS];
-        for (kind, o) in out.iter_mut().enumerate() {
-            *o = self.density[kind] * Self::kind(&self.nested, kind).layouts as f64;
+        for ((o, w), n) in out.iter_mut().zip(self.density).zip(self.counts()) {
+            *o = w * n as f64;
         }
         let z: f64 = out.iter().sum();
         out.map(|x| x / z)
@@ -208,6 +221,10 @@ impl Mix {
 
     /// How much each unshot cell is worth shooting (see `cell_scores`).
     pub fn scores(&self, prior: Prior, k: &Knowledge) -> [f64; CELLS] {
+        self.shot_scores(prior, k, 0.0)
+    }
+
+    pub(super) fn shot_scores(&self, prior: Prior, k: &Knowledge, focus: f64) -> [f64; CELLS] {
         let mut out = [0.0; CELLS];
         for kind in 0..KINDS {
             let p = Self::kind(&self.nested, kind);
@@ -221,7 +238,7 @@ impl Mix {
             } else {
                 self.density[kind] * p.layouts as f64
             };
-            for (o, s) in out.iter_mut().zip(cell_scores(&p, prior, k)) {
+            for (o, s) in out.iter_mut().zip(shot_scores(&p, prior, k, focus)) {
                 *o += scale * s;
             }
         }
