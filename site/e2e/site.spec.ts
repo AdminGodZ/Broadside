@@ -23,6 +23,7 @@ test("an earlier version can be chosen, for every system", async ({ page }) => {
   const menu = page.locator("details.versions");
   const options = menu.locator("button[data-version]");
   const links = page.locator("details.systems li a");
+  const current = await options.first().getAttribute("data-version");
   const earlier = await options.nth(1).getAttribute("data-version");
   expect(earlier).toMatch(/^\d+\.\d+\.\d+$/);
   const files = new RegExp(`/releases/download/v${earlier!.replaceAll(".", "\\.")}/broadside-`);
@@ -41,7 +42,11 @@ test("an earlier version can be chosen, for every system", async ({ page }) => {
 
   await menu.locator("summary").click();
   await options.nth(0).click();
-  for (const link of await links.all()) await expect(link).toHaveAttribute("href", /\/releases\/latest\/download\/broadside-/);
+  await expect(menu.locator("summary")).toHaveText(`Version ${current}`);
+  for (const link of await links.all()) {
+    const file = await link.getAttribute("data-file");
+    await expect(link).toHaveAttribute("href", `https://github.com/AdminGodZ/Broadside/releases/download/v${current}/${file}`);
+  }
   await expect(page.locator("#version-game")).toBeHidden();
 });
 

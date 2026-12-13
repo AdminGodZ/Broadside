@@ -1,57 +1,49 @@
-name: Deploy
+name: Verify production release
 
-# Vercel deploys the website from every push to main (its Git integration).
-# This job records that as a GitHub deployment to the production environment,
-# so it shows under Deployments on the repository page, and only succeeds once
-# Vercel reports this commit deployed and the live site answers.
-on:
-  push:
-    branches: [main]
+# Run manually at the release tag after promoting the matching Vercel build.
+# This records the release in GitHub's production environment. It never deploys.
+on: workflow_dispatch
 
 permissions:
   contents: read
-  statuses: read
-
-concurrency:
-  group: production
-  cancel-in-progress: false
 
 jobs:
   production:
-    name: Website on Vercel
+    name: Verify the live website
     runs-on: ubuntu-latest
     environment:
       name: production
       url: https://broadside.admingod.ch
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
-      - name: Wait for Vercel to deploy this commit
+      - name: Check the published release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for _ in $(seq 1 60); do
-            vercel=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" \
-              --jq '([.statuses[] | select(.context == "Vercel")][0] // {}) | "\(.state // "not started")|\(.description // "")"')
-            state=${vercel%%|*}
-            description=${vercel#*|}
-            echo "Vercel: $state ($description)"
-            case "$state" in
-              success) exit 0 ;;
-              failure|error)
-                # Vercel cancels a build when a newer commit arrives; that commit's run checks the site.
-                head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-                if echo "$description" | grep -qi cancel && [ "$head" != "$GITHUB_SHA" ]; then
-                  echo "::notice::Superseded: Vercel canceled this deployment for the newer commit $head"
-                  exit 0
-                fi
-                echo "::error::Vercel could not deploy $GITHUB_SHA: $description"
-                exit 1 ;;
-            esac
-            sleep 15
-          done
-          echo "::error::Vercel did not finish deploying $GITHUB_SHA within 15 minutes"
-          exit 1
-      - name: Check the live site
+          test "$GITHUB_REF_TYPE" = tag
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease \
+            --jq 'select(.isDraft == false and .isPrerelease == false) | "published"' | grep -Fx published
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -p broadside.html -p SHA256SUMS.txt
+          sha256sum --check --ignore-missing SHA256SUMS.txt
+      - name: Verify the version, browser engine and offline game
         run: |
-          curl -fsS --retry 3 --retry-delay 5 https://broadside.admingod.ch/ | grep -q Broadside
-          curl -fsS --retry 3 --retry-delay 5 -o /dev/null https://broadside.admingod.ch/play
+          site=https://broadside.admingod.ch
+          curl -fsSL --retry 3 "$site/" -o home.html
+          grep -Fq "id=\"version-shown\">${GITHUB_REF_NAME#v}</span>" home.html
+          curl -fsSL --retry 3 "$site/play" -o play.html
+          wasm=$(grep -oE '/_astro/broadside\.[a-zA-Z0-9_-]+\.wasm' play.html | sort -u)
+          test -n "$wasm"
+          curl -fsSL --retry 3 "$site$wasm" -o live.wasm
+          curl -fsSL --retry 3 "$site/broadside" -o offline.html
+          python3 - <<'PY'
+          from base64 import b64decode
+          from pathlib import Path
+          import re
+
+          live = Path("live.wasm").read_bytes()
+          for path in ("broadside.html", "offline.html"):
+              embedded = re.search(rb'window\.BROADSIDE_WASM = "([^"]+)"', Path(path).read_bytes())
+              if not embedded or b64decode(embedded[1]) != live:
+                  raise SystemExit(f"Engine mismatch in {path}")
+          PY

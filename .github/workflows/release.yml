@@ -116,7 +116,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          notes=()
+          file=".github/release-notes/$GITHUB_REF_NAME.md"
+          if [[ -f "$file" ]]; then
+            notes=(--notes "$(cat "$file")")
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* "${notes[@]}" \
             --title "Broadside $GITHUB_REF_NAME" \
             --generate-notes \
             --verify-tag
