@@ -12,6 +12,7 @@ const USAGE: &str = "\
 Broadside - a Battleship engine
 
 Usage: broadside <command> [options]
+       broadside --version
 
 Commands:
   play     Play against the engine in the terminal
@@ -35,7 +36,7 @@ Common options: --games N (1000)  --seed S (random)  --threads T (all cores)
 ";
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["heat"];
+const SWITCHES: &[&str] = &["heat", "version"];
 
 struct Opts {
     pos: Vec<String>,
@@ -594,6 +595,10 @@ fn cmd_bench(o: &Opts) -> Result<(), String> {
 
 fn run() -> Result<(), String> {
     let o = Opts::parse(std::env::args().skip(1))?;
+    if o.flags.contains_key("version") {
+        println!("broadside {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     match o.pos.first().map(String::as_str) {
         Some("play") => ui::play(
             o.get("seed", random_seed())?,

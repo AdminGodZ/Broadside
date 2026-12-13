@@ -13,17 +13,15 @@ export const RELEASES = `${REPO}/releases`;
 
 /** Earlier releases the download section still offers, newest first. When releasing, add the
  * version that is being replaced. */
-const EARLIER = ["0.1.0"];
+const EARLIER = ["0.2.0", "0.1.0"];
 /** Every version on offer, the current one first. */
 export const VERSIONS = [VERSION, ...EARLIER.filter((v) => v !== VERSION)];
 
-/** Where a version's files are. File names carry no version, so the current version's links go
- * through `latest` and need no release to exist under its own tag while the site is built. */
-export const downloads = (version: string) =>
-  version === VERSION ? `${RELEASES}/latest/download` : `${RELEASES}/download/v${version}`;
+/** Publishing a release and promoting the site are separate steps. Keep every
+ * download pinned to the version shown, even between those steps. */
+export const downloads = (version: string) => `${RELEASES}/download/v${version}`;
 /** The page a version's main button leads to when the visitor's system is not known. */
-export const releasePage = (version: string) =>
-  version === VERSION ? `${RELEASES}/latest` : `${RELEASES}/tag/v${version}`;
+export const releasePage = (version: string) => `${RELEASES}/tag/v${version}`;
 
 /** Built by .github/workflows/release.yml. */
 export const SYSTEMS = [

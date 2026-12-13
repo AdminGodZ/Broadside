@@ -22,10 +22,10 @@
 
 <table>
 <tr>
-<td align="center" width="25%"><h3>43.9</h3>mean shots to sink a random fleet</td>
+<td align="center" width="25%"><h3>43.8</h3>mean shots to sink a random fleet</td>
 <td align="center" width="25%"><h3>30,093,975,536</h3>fleet layouts, all counted on every turn</td>
 <td align="center" width="25%"><h3>~45 ms</h3>the full posterior of an empty board, one core</td>
-<td align="center" width="25%"><h3>0.9</h3>shots per game better than the classic density bot</td>
+<td align="center" width="25%"><h3>1.0</h3>shots per game better than the classic density bot</td>
 </tr>
 </table>
 
@@ -120,13 +120,23 @@ measurable.
 
 ## How strong is it
 
-### Match play since 0.2.0
+### Version 0.3.0
+
+Broadside averaged **43.809 ± 0.047 shots** over 30,000 uniformly random fleets, with the default
+200,000-placement search and a fresh opponent each game. The median was 43 shots. The middle
+80% of games took 33 to 55 shots. To reproduce the run, use
+`broadside sim --shooter broadside --placer uniform --match 1 --games 30000 --seed 500`.
+
+### Match play against the previous strategy
 
 The current engine won **588 of 800 games (73.5% ± 1.7 percentage points)** against the previous
 strategy, in 80 matches of ten. Both sides used the full 200,000-placement search and learned
 between games. The new engine needed 43.83 shots on average against the earlier placement
 strategy. The earlier shooter needed 51.64 against the new one. As in other duels, the simulator
 plays both sides out for these averages and stops the learning record at the winning shot.
+
+Reversing sides with a fresh seed gave 362 wins in another 500 games. Across both runs
+Broadside won **950 of 1,300 games (73.1%)**.
 
 Over 32 longer matches of 50, with both sides searching up to 3,000 placements, Broadside
 won 1,082 of 1,600 games (67.6% ± 1.3 points). Both the match length and search limit differ
@@ -172,6 +182,8 @@ For the earlier placer in the two bot comparisons, replace `--placer-a broadside
 ```sh
 broadside duel broadside broadside:hunt=0,formations=0,replay=0 \
   --placer-a broadside --placer-b broadside:guard=0 --match 10 --games 800 --seed 310012
+broadside duel broadside:hunt=0,formations=0,replay=0 broadside \
+  --placer-a broadside:guard=0 --placer-b broadside --match 10 --games 500 --seed 333142
 broadside duel broadside:exact=3000 broadside:exact=3000,hunt=0,formations=0,replay=0 \
   --placer-a broadside --placer-b broadside:guard=0 --match 50 --games 1600 --seed 310013
 broadside duel broadside:exact=3000 broadside:exact=3000 \
@@ -477,20 +489,24 @@ The core has no dependencies.
 
 ## Releasing
 
-1. Set `version` in `Cargo.toml` (workspace), add the version being replaced to `EARLIER` in
-   `site/src/lib/site.ts`, and merge to `main`.
-2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
-3. `.github/workflows/release.yml` checks that the tag matches the version, runs the tests, builds the
-   CLI for five platforms (with portable CPU baselines instead of `target-cpu=native`) and the browser
-   game, and publishes a GitHub release with `SHA256SUMS.txt`. File names carry no version, so the
-   website's `releases/latest/download/...` links always point at the newest release.
+Merging into `main` runs CI. Vercel previews remain available on other branches.
+Production moves only when a release build is explicitly promoted.
 
-Earlier releases stay up. The website's download section has a version menu: the versions in
-`EARLIER` are offered for every system from `releases/download/vX.Y.Z/...`, each with its browser
-game as one file.
+1. Update the workspace version in `Cargo.toml` and refresh `Cargo.lock`. Add the previous
+   version to `EARLIER` in `site/src/lib/site.ts`. Put any release highlights in
+   `.github/release-notes/vX.Y.Z.md`. Merge the tested release PR into `main`.
+2. Tag the reviewed merge commit and push just that tag. For example, use
+   `git tag -a v0.3.0 <merge-sha> -m "Broadside v0.3.0"` and `git push origin v0.3.0`.
+3. Wait for the Release workflow to publish the five native archives, the offline browser game
+   and `SHA256SUMS.txt` to GitHub. Verify the assets against the checksums.
+4. In Vercel, create a production build of that exact Git commit. Keep automatic assignment
+   of production domains disabled. Check the staged site and promote it to
+   `broadside.admingod.ch`. Every download link points to the version shown on the page.
+5. Run `gh workflow run deploy.yml --ref v0.3.0` with the published tag. This records the
+   production release and checks that the live and downloadable games use the same engine.
 
-The website deploys from `main` on every push: Vercel runs `site/vercel-build.sh`, which installs Rust
-and builds the Astro site in `site/` (its `prebuild` step builds the browser game into `/play`). Work on
+Vercel runs `site/vercel-build.sh`, which installs Rust and builds the Astro site in `site/`.
+Its `prebuild` step builds the browser game into `/play`. Work on
 it with `cd site && npm install && npm run dev`. `npm run test:e2e` plays the built site end to end
 (Playwright, in Chromium, WebKit, Firefox and a phone; CI runs it on every pull request). The games replayed on the landing page come from
 `cargo run --release -p broadside-core --example record_games > site/src/data/games.json`.
