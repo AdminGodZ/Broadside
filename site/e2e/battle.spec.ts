@@ -50,16 +50,24 @@ test("Start battle pressed before the game's script is in still starts it", asyn
   await expect(page.locator("#log li").last()).toHaveText(/^Coin toss: /);
 });
 
-test("a worker starts the battle while the font is still downloading", async ({ page }) => {
+test("a worker starts the battle before window.load with slow assets", async ({ page }) => {
   const downloads: string[] = [];
   page.on("request", (req) => { if (req.url().endsWith(".wasm")) downloads.push(req.url()); });
   // A successful game here must be using the worker, even with a slow font.
   await page.addInitScript(() => {
     WebAssembly.instantiate = () => { throw new Error("compiled on the page"); };
+    // WebKit can finish font selection using the fallback while the optional
+    // font request is held. An eager image keeps window.load pending everywhere.
+    document.addEventListener("DOMContentLoaded", () => {
+      const image = new Image();
+      image.hidden = true;
+      image.src = document.querySelector<HTMLLinkElement>('link[rel="icon"]')!.href + "?slow";
+      document.body.append(image);
+    });
   });
   let release!: () => void;
   const held = new Promise<void>((done) => (release = done));
-  await page.route(/\.woff2$/, async (route) => {
+  await page.route(/\.woff2$|\.svg\?slow$/, async (route) => {
     await held;
     await route.continue();
   });
@@ -67,7 +75,7 @@ test("a worker starts the battle while the font is still downloading", async ({ 
     await page.goto("/play", { waitUntil: "domcontentloaded" });
     await page.locator("#start").click();
     await expect(page.locator("#target.ready")).toBeVisible();
-    expect(await page.evaluate(() => document.fonts.status)).toBe("loading");
+    expect(await page.evaluate(() => document.readyState)).toBe("interactive");
     expect(downloads).toHaveLength(1);
   } finally {
     release();
