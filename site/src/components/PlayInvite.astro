@@ -13,3 +13,8 @@ import Button from "./Button.astro";
     <Button href={OFFLINE_GAME} download="broadside.html"><HardDriveDownload class="icon" />Save it for offline play</Button>
   </div>
 </section>
+
+<style>
+  section { content-visibility: auto; contain-intrinsic-block-size: auto 205px; }
+  @media (max-width: 859px) { section { contain-intrinsic-block-size: auto 275px; } }
+</style>

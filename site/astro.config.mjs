@@ -1,11 +1,11 @@
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, fontProviders } from "astro/config";
 
-import { FILES, UNICODE_RANGE, subsetFonts } from "./scripts/fonts.mjs";
+import { FILES, UNICODE_RANGE, ITALIC_RANGE, subsetFonts } from "./scripts/fonts.mjs";
 
 // Fonts: Newsreader from the installed Fontsource package (no network at build
 // time), cut down by scripts/fonts.mjs to the characters, weights and styles the
-// site uses. Base.astro preloads it, so it arrives with the page; the stencil face
+// site uses. Optional fonts load without holding up paint. The stencil face
 // for the name is small enough to go inside the page (src/fonts/stencil.css).
 await subsetFonts();
 
@@ -22,13 +22,12 @@ export default defineConfig({
       provider: fontProviders.local(),
       // Metric-matched by Astro, so the fallback takes the same room.
       fallbacks: ["Iowan Old Style", "Palatino Linotype", "Georgia", "serif"],
-      // The page waits for the font before it shows (Base.astro), so this is for the italic,
-      // which isn't waited for: its caption appears when it's in rather than moving then.
-      display: "block",
+      // Draw immediately with a cached face or keep the matched fallback.
+      display: "optional",
       options: {
         variants: [
           { src: [FILES.normal], weight: "400 600", style: "normal", unicodeRange: [UNICODE_RANGE] },
-          { src: [FILES.italic], weight: "400", style: "italic", unicodeRange: [UNICODE_RANGE] },
+          { src: [FILES.italic], weight: "400", style: "italic", unicodeRange: [ITALIC_RANGE] },
         ],
       },
     },

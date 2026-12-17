@@ -180,7 +180,7 @@ fn occupancy<'a>(worlds: impl Iterator<Item = &'a World>, hits: u128) -> [f64; C
 /// Unshot cells some world holds, likeliest first (lowest cell on ties).
 fn ranked(occ: &[f64; CELLS], or: u128) -> Vec<usize> {
     let mut cells: Vec<usize> = Bits(or).collect();
-    cells.sort_by(|&a, &b| occ[b].total_cmp(&occ[a]));
+    super::sort_cells(&mut cells, |&a, &b| occ[b].total_cmp(&occ[a]));
     cells
 }
 
@@ -348,7 +348,7 @@ impl<'a> Tree<'a> {
             let mut by_cover = cands.clone();
             let bonus = self.cfg.cover * s.weight;
             let score = |c: usize| occ[c] + bonus * (cover >> c & 1) as f64;
-            by_cover.sort_by(|&a, &b| score(b).total_cmp(&score(a)));
+            super::sort_cells(&mut by_cover, |&a, &b| score(b).total_cmp(&score(a)));
             cands.truncate(2);
             for c in by_cover {
                 if !cands.contains(&c) {
@@ -432,7 +432,7 @@ impl<'a> Tree<'a> {
         threads: usize,
         f: &(dyn Fn(&mut Tree, usize) -> T + Sync),
     ) -> Vec<T> {
-        if threads <= 1 || cands.len() == 1 {
+        if cfg!(target_arch = "wasm32") || threads <= 1 || cands.len() == 1 {
             return cands.iter().map(|&x| f(self, x)).collect();
         }
         let (worlds, cfg, next) = (self.worlds, self.cfg, AtomicUsize::new(0));

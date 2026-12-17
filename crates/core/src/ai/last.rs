@@ -341,7 +341,8 @@ impl Search<'_> {
                 (x, c, self.shape.finish(open, x, c))
             })
             .collect();
-        out.sort_by_key(|&(x, c, f)| (std::cmp::Reverse(c), f, x));
+        let key = |&(x, c, f): &_| (std::cmp::Reverse(c), f, x);
+        super::sort_cells(&mut out, |a, b| key(a).cmp(&key(b)));
         out
     }
 

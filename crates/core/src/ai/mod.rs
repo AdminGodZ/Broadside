@@ -15,6 +15,23 @@ mod tilts;
 use crate::game::{Knowledge, Layout};
 use crate::rng::Rng;
 
+/// Stable ordering of at most 100 candidates. In the browser use insertion
+/// sort to avoid shipping a general merge sort for each key and element type.
+fn sort_cells<T>(cells: &mut [T], mut compare: impl FnMut(&T, &T) -> std::cmp::Ordering) {
+    debug_assert!(cells.len() <= crate::bitboard::CELLS);
+    if cfg!(target_arch = "wasm32") {
+        for i in 1..cells.len() {
+            let mut j = i;
+            while j > 0 && compare(&cells[j], &cells[j - 1]).is_lt() {
+                cells.swap(j, j - 1);
+                j -= 1;
+            }
+        }
+    } else {
+        cells.sort_by(compare);
+    }
+}
+
 /// Picks the next cell to fire at.
 pub trait Shooter: Send {
     fn name(&self) -> String;

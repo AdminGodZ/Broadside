@@ -48,7 +48,7 @@ export async function playOut(page: Page, stopAfter = Infinity) {
     const deadline = Date.now() + 100_000;
     while (banner.hidden && engineShots() < stopAfter) {
       if (Date.now() > deadline) throw new Error("the game did not finish");
-      const open = [...document.querySelectorAll<HTMLButtonElement>("#target .cell.open")];
+      const open = [...document.querySelectorAll<HTMLButtonElement>("#target.ready .cell.open")];
       if (open.length) open[Math.floor(Math.random() * open.length)].click();
       await sleep(open.length ? 10 : 5);
     }

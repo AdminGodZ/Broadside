@@ -6,7 +6,7 @@ const PORT = 4329;
 
 export default defineConfig({
   testDir: "e2e",
-  // Whole games against the engine take a while: it waits 0.22 s before each shot.
+  // Whole games against the engine take a while: it waits 0.12 s before each shot.
   timeout: 120_000,
   expect: { timeout: 10_000 },
   fullyParallel: true,

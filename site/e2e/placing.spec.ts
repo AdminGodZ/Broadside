@@ -25,16 +25,22 @@ test.describe("the first frame", () => {
       new MutationObserver((_, observer) => {
         const hulls = document.querySelectorAll<HTMLElement>("#home .layer .hull");
         if (hulls.length < 5) return;
-        (window as unknown as { firstHulls: string[] }).firstHulls = [...hulls].map((h) => h.style.cssText);
+        Object.assign(window, {
+          styles: [...hulls].map((h) => h.style.cssText),
+          firstNodes: [...hulls, ...document.querySelectorAll(".ship-row")],
+        });
         observer.disconnect();
       }).observe(document, { childList: true, subtree: true });
     });
     await page.goto("/play");
     await expect(page.locator("#dock-ships .ship-row.placed")).toHaveCount(5);
     await page.waitForLoadState("load");
-    const first = await page.evaluate(() => (window as unknown as { firstHulls: string[] }).firstHulls);
-    expect(first).toHaveLength(5);
-    expect(await hullStyles(page)).toEqual(first);
+    const first = await page.evaluate(() => {
+      const { styles, firstNodes } = window as unknown as { styles: string[]; firstNodes: HTMLElement[] };
+      return { styles, retained: firstNodes.filter((n) => n.isConnected).length };
+    });
+    expect(first.retained).toBe(10);
+    expect(await hullStyles(page)).toEqual(first.styles);
     // Taken over, not dropped in again.
     await expect(page.locator("#home .hull.fresh")).toHaveCount(0);
   });
@@ -53,6 +59,25 @@ test.describe("placing the fleet", () => {
     await saveFleet(page);
     await page.goto("/play");
     await page.waitForLoadState("load");
+  });
+
+  test("moving a preview keeps focus and only moves the ghost", async ({ page }) => {
+    const result = await page.evaluate(() => {
+      const row = document.querySelector<HTMLButtonElement>(".ship-row")!;
+      row.focus();
+      row.click();
+      const cells = document.querySelectorAll("#home .cell");
+      const hover = (i: number) => cells[i].dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+      hover(50);
+      const ghost = document.querySelector<HTMLElement>(".ghost")!;
+      const observer = new MutationObserver(() => {});
+      observer.observe(document.querySelector(".game")!, { attributes: true, childList: true, subtree: true });
+      for (let i = 51; i < 100; i++) hover(i);
+      const otherChanges = observer.takeRecords().filter((r) => r.target !== ghost).length;
+      observer.disconnect();
+      return { otherChanges, focused: document.activeElement === row, offBoard: ghost.classList.contains("bad") };
+    });
+    expect(result).toEqual({ otherChanges: 0, focused: true, offBoard: true });
   });
 
   test("ships can be picked up, turned, moved and put back", async ({ page }) => {

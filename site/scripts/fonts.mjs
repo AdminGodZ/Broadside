@@ -3,7 +3,7 @@
 // weight and, for Newsreader, every optical size: 300 KB in all. These keep the
 // characters the site writes, and only the weights and styles it sets:
 //
-//   newsreader.woff2         upright, weights 400-600, every optical size
+//   newsreader.woff2         upright, weights 400-600 at body size
 //   newsreader-italic.woff2  italic, weight 400 at caption size (the replay's caption)
 //   stencil.css              Saira Stencil One, only the letters of the name, inline (1.3 KB)
 //
@@ -23,6 +23,7 @@ const SAIRA = join(SITE, "node_modules/@fontsource/saira-stencil-one/files/saira
 let ascii = "";
 for (let c = 0x20; c < 0x7f; c++) ascii += String.fromCharCode(c);
 const TEXT = `${ascii}–—‘’“”…×•·`; // no ✓: Newsreader has none (the game draws its ticks)
+export const REPLAY_CAPTION = "A real game by the engine, replayed.";
 const STENCIL_TEXT = "Broadside";
 
 /** CSS unicode-range for a set of characters, so browsers know what each file covers. */
@@ -37,6 +38,7 @@ function unicodeRange(text) {
   const hex = (p) => `U+${p.toString(16).toUpperCase()}`;
   return ranges.map(([a, b]) => (a === b ? hex(a) : `${hex(a)}-${b.toString(16).toUpperCase()}`)).join(",");
 }
+export const ITALIC_RANGE = unicodeRange(REPLAY_CAPTION);
 export const UNICODE_RANGE = unicodeRange(TEXT);
 
 export const FILES = {
@@ -57,9 +59,9 @@ export async function subsetFonts() {
   await mkdir(OUT, { recursive: true });
   const woff2 = (file, text, options) => readFile(file).then((font) => subsetFont(font, text, { targetFormat: "woff2", ...options }));
   const [normal, italic, stencil] = await Promise.all([
-    woff2(`${NEWSREADER}-latin-opsz-normal.woff2`, TEXT, { variationAxes: { wght: { min: 400, max: 600 } } }),
+    woff2(`${NEWSREADER}-latin-opsz-normal.woff2`, TEXT, { variationAxes: { wght: { min: 400, max: 600 }, opsz: 18 } }),
     // Italic sets only the caption under the replay (.95rem, regular): one instance of it.
-    woff2(`${NEWSREADER}-latin-opsz-italic.woff2`, TEXT, { variationAxes: { wght: 400, opsz: 15 } }),
+    woff2(`${NEWSREADER}-latin-opsz-italic.woff2`, REPLAY_CAPTION, { variationAxes: { wght: 400, opsz: 15 } }),
     // The name is set at 21 px and up, where hinting does nothing: without it, a third the size.
     woff2(SAIRA, STENCIL_TEXT, { noHinting: true, keepFeatures: ["kern"] }),
   ]);

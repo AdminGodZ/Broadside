@@ -624,6 +624,18 @@ impl Shooter for Broadside {
     }
 
     fn choose(&mut self, k: &Knowledge, rng: &mut Rng) -> usize {
+        self.choose_inner::<true>(k, rng)
+    }
+}
+
+impl Broadside {
+    /// The browser uses the default exact search. Specialize away the two
+    /// optional rollout modes so the worker need not download either one.
+    pub fn choose_without_rollouts(&mut self, k: &Knowledge, rng: &mut Rng) -> usize {
+        self.choose_inner::<false>(k, rng)
+    }
+
+    fn choose_inner<const ROLLOUTS: bool>(&mut self, k: &Knowledge, rng: &mut Rng) -> usize {
         if k.shots_fired() == 0 && self.search.last_nodes > 0 {
             last::new_game();
         }
@@ -642,7 +654,12 @@ impl Shooter for Broadside {
         if let Some(c) = forced {
             return c;
         }
-        let s = self.search;
+        let mut s = self.search;
+        if !ROLLOUTS {
+            s.race = 0;
+            s.max_afloat = 0;
+            s.samples = 0;
+        }
         let replay = if s.replay {
             self.repeats.replay(k, &p)
         } else {
@@ -749,7 +766,7 @@ impl Shooter for Broadside {
         if (k.afloat_mask().count_ones() as usize) <= s.max_afloat && sample {
             let mut cands: Vec<usize> = Bits(pool).collect();
             // Stable sort: ties keep the lowest cell first, like `best_det`.
-            cands.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+            super::sort_cells(&mut cands, |&a, &b| scores[b].total_cmp(&scores[a]));
             cands.truncate(s.candidates.max(1));
             if cands.len() > 1 {
                 let mut own = Rng::new(rng.next_u64());

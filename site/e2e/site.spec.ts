@@ -58,3 +58,20 @@ for (const path of ["/", "/play"]) {
     expect(overflow).toBeLessThanOrEqual(0);
   });
 }
+
+test("the replay appends new shots and pauses away from the board", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/");
+  const shots = page.locator("#board .shots > :not(.latest)");
+  const first = await shots.first().elementHandle();
+  await expect.poll(() => shots.count()).toBeGreaterThan(1);
+  expect(await first.evaluate((n) => n.isConnected)).toBe(true);
+  await page.evaluate(() => window.scrollTo({ top: document.body.scrollHeight, behavior: "instant" }));
+  await expect(page.locator("#board")).not.toBeInViewport();
+  await page.waitForTimeout(100);
+  const count = await shots.count();
+  await page.waitForTimeout(550);
+  expect(await shots.count()).toBe(count);
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+  await expect.poll(() => shots.count()).toBeGreaterThan(count);
+});

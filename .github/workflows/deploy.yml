@@ -39,11 +39,12 @@ jobs:
           python3 - <<'PY'
           from base64 import b64decode
           from pathlib import Path
+          import gzip
           import re
 
           live = Path("live.wasm").read_bytes()
           for path in ("broadside.html", "offline.html"):
               embedded = re.search(rb'window\.BROADSIDE_WASM = "([^"]+)"', Path(path).read_bytes())
-              if not embedded or b64decode(embedded[1]) != live:
+              if not embedded or gzip.decompress(b64decode(embedded[1])) != live:
                   raise SystemExit(f"Engine mismatch in {path}")
           PY

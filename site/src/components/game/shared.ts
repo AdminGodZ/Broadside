@@ -6,6 +6,7 @@ export const ROWS = "ABCDEFGHIJ";
 export const cellName = (c: number) => ROWS[Math.floor(c / 10)] + (c % 10 + 1);
 
 export const TEXT = {
+  starting: "Starting battle…",
   ready: "Your fleet is ready",
   saved: "Your last fleet is in position. Move any ship, or start the battle.",
   random: "A random fleet. Move any ship, or start the battle.",
