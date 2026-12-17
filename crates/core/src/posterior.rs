@@ -26,6 +26,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
+mod opening;
+
 /// Layouts of an empty board per spacing (`empty_board_counts_every_layout`).
 const TOTAL_FREE: u64 = 30_093_975_536;
 const TOTAL_NO_EDGES: u64 = 5_797_542_752;
@@ -117,6 +119,32 @@ impl Posterior {
 
     /// `compute_spaced` through the cache.
     pub fn cached_spaced(k: &Knowledge, gap: Spacing, threads: usize) -> Self {
+        // Heat and shot selection visit the same position back to back in
+        // the browser, even when too late or too small for the shared cache.
+        #[cfg(target_arch = "wasm32")]
+        {
+            use std::cell::RefCell;
+            type Recent = [Option<(Knowledge, Posterior)>; 3];
+            thread_local! {
+                static LAST: RefCell<Recent> = const { RefCell::new([None, None, None]) };
+            }
+            LAST.with_borrow_mut(|last| {
+                let entry = &mut last[gap as usize];
+                if let Some((prev, p)) = entry
+                    && prev == k
+                {
+                    return p.clone();
+                }
+                let p = Self::lookup(k, gap, threads);
+                *entry = Some((*k, p.clone()));
+                p
+            })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Self::lookup(k, gap, threads)
+    }
+
+    fn lookup(k: &Knowledge, gap: Spacing, threads: usize) -> Self {
         if k.shots_fired() > CACHE_MAX_SHOTS {
             return Self::compute_spaced(k, gap, threads);
         }
@@ -125,10 +153,12 @@ impl Posterior {
         let p = match hit {
             Some(p) => p,
             None => {
-                let p = Arc::new(
+                let p = Arc::new(if canon == Knowledge::new() {
+                    opening::expand(gap)
+                } else {
                     Self::after_miss(&canon, gap, threads)
-                        .unwrap_or_else(|| Self::compute_spaced(&canon, gap, threads)),
-                );
+                        .unwrap_or_else(|| Self::compute_spaced(&canon, gap, threads))
+                });
                 // Spaced counts are smaller for the same work: scale the
                 // bar by how many layouts the spacing leaves in all.
                 let bar = (CACHE_MIN_LAYOUTS as u128 * Self::total(gap) as u128
@@ -252,8 +282,12 @@ impl Posterior {
             }
         }
 
+        Self::from_counts(layouts, s.w)
+    }
+
+    fn from_counts(layouts: u64, ships: Box<Weights>) -> Self {
         let mut cells = [0u64; CELLS];
-        for (ship, w) in s.w.iter().enumerate() {
+        for (ship, w) in ships.iter().enumerate() {
             for (slot, &n) in w.iter().enumerate() {
                 if n != 0 {
                     for c in Bits(SEGMENTS[LENGTHS[ship]][slot]) {
@@ -264,7 +298,7 @@ impl Posterior {
         }
         Posterior {
             layouts,
-            ships: s.w,
+            ships,
             cells,
         }
     }
@@ -759,7 +793,7 @@ fn exec_parallel<const G: u8>(
     w: &mut [[u64; SLOTS]],
     threads: usize,
 ) -> u64 {
-    if threads <= 1 || outer.is_empty() {
+    if cfg!(target_arch = "wasm32") || threads <= 1 || outer.is_empty() {
         return exec::<G>(outer, inner, free, w, (0, 1));
     }
     let results: Vec<(u64, Vec<[u64; SLOTS]>)> = thread::scope(|s| {
@@ -798,15 +832,21 @@ fn exec<const G: u8>(
     share: (usize, usize),
 ) -> u64 {
     macro_rules! with_inner {
-        ($f:expr) => {
+        ($f:expr) => {{
+            // Share the loop nests across inner counts in the browser.
+            // Keep each pair's arithmetic specialized for its lengths.
+            #[cfg(target_arch = "wasm32")]
+            let inner: fn(u128) -> u64 = $f;
+            #[cfg(not(target_arch = "wasm32"))]
+            let inner = $f;
             match outer.len() {
-                0 => $f(free),
-                1 => run1::<G>(outer, free, $f, w, share),
-                2 => run2::<G>(outer, free, $f, w, share),
-                3 => run3::<G>(outer, free, $f, w, share),
+                0 => inner(free),
+                1 => run1::<G>(outer, free, inner, w, share),
+                2 => run2::<G>(outer, free, inner, w, share),
+                3 => run3::<G>(outer, free, inner, w, share),
                 _ => unreachable!("at most three outer ships"),
             }
-        };
+        }};
     }
     macro_rules! pair {
         ($($a:literal $b:literal),*) => {

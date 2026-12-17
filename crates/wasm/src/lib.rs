@@ -9,17 +9,19 @@
 //! learns where the player likes to put ships and where they shoot.
 
 use broadside_core::ai::engine::Broadside;
-use broadside_core::ai::{self, Placer, Shooter};
+use broadside_core::ai::placement::AdaptivePlacer;
+use broadside_core::ai::{Placer, Shooter};
 use broadside_core::{Board, Knowledge, Layout, Outcome, Rng};
 use std::cell::RefCell;
 
 struct Session {
     shooter: Broadside,
-    placer: Box<dyn Placer>,
+    placer: AdaptivePlacer,
     rng: Rng,
-    /// The player's fleet once placed, and a random one offered to them.
+    /// The player's fleet once placed.
     fleet: Option<Layout>,
-    offer: Layout,
+    // Commit the tie-breaks only if the prepared shot actually fires.
+    pending: Option<(usize, Rng)>,
     engine_fleet: Layout,
     /// The engine's fleet as the player shoots it, and the player's as the
     /// engine does; what each side knows.
@@ -61,51 +63,39 @@ const PLAYER_REPEATS: f64 = 0.2;
 pub extern "C" fn bs_new_game(seed: f64) {
     SESSION.with(|s| {
         let mut s = s.borrow_mut();
-        let session = s.get_or_insert_with(|| {
+        if let Some(session) = s.as_mut() {
+            session.engine_fleet = session.placer.place(&mut session.rng);
+            session.their_board = Board::new(session.engine_fleet);
+            session.fleet = None;
+            session.pending = None;
+            session.our_board = None;
+            session.player = Knowledge::new();
+            session.engine = Knowledge::new();
+            session.player_shots.clear();
+            session.engine_shots.clear();
+        } else {
             let mut rng = Rng::new(seed as u64);
-            let offer = Layout::random(&mut rng);
-            Session {
-                shooter: {
-                    let mut e = Broadside::new();
-                    e.repeats.prior = PLAYER_REPEATS;
-                    e
-                },
-                placer: ai::placer("broadside").expect("built-in placer"),
+            let mut placer = AdaptivePlacer::new();
+            let engine_fleet = placer.place(&mut rng);
+            let mut shooter = Broadside::new();
+            shooter.repeats.prior = PLAYER_REPEATS;
+            *s = Some(Session {
+                shooter,
+                placer,
                 rng,
                 fleet: None,
-                offer,
-                engine_fleet: offer,
-                their_board: Board::new(offer),
+                pending: None,
+                engine_fleet,
+                their_board: Board::new(engine_fleet),
                 our_board: None,
                 player: Knowledge::new(),
                 engine: Knowledge::new(),
                 player_shots: Vec::new(),
                 engine_shots: Vec::new(),
                 heat: [0.0; 100],
-            }
-        });
-        session.engine_fleet = session.placer.place(&mut session.rng);
-        session.their_board = Board::new(session.engine_fleet);
-        session.fleet = None;
-        session.our_board = None;
-        session.player = Knowledge::new();
-        session.engine = Knowledge::new();
-        session.player_shots.clear();
-        session.engine_shots.clear();
-        session.offer = Layout::random(&mut session.rng);
+            });
+        }
     });
-}
-
-/// Draws a new random fleet to offer the player.
-#[unsafe(no_mangle)]
-pub extern "C" fn bs_random_fleet() {
-    with(|s| s.offer = Layout::random(&mut s.rng));
-}
-
-/// Slot of ship `ship` in the offered random fleet.
-#[unsafe(no_mangle)]
-pub extern "C" fn bs_offer_slot(ship: i32) -> i32 {
-    with(|s| s.offer.slots[ship as usize] as i32)
 }
 
 /// The player's fleet by slot per ship: 1 if legal (and taken), else 0.
@@ -116,6 +106,7 @@ pub extern "C" fn bs_set_fleet(a: i32, b: i32, c: i32, d: i32, e: i32) -> i32 {
         return 0;
     };
     with(|s| {
+        s.pending = None;
         s.fleet = Some(layout);
         s.our_board = Some(Board::new(layout));
     });
@@ -138,6 +129,19 @@ pub extern "C" fn bs_player_fire(cell: i32) -> i32 {
     })
 }
 
+/// Only the engine's own shot history matters with race search off. Don't
+/// fire or observe an outcome until it's actually the engine's turn.
+#[unsafe(no_mangle)]
+pub extern "C" fn bs_ponder() {
+    with(|s| {
+        if s.pending.is_none() && s.our_board.is_some() && !s.engine.won() && !s.player.won() {
+            let mut rng = s.rng.clone();
+            let cell = s.shooter.choose_without_rollouts(&s.engine, &mut rng);
+            s.pending = Some((cell, rng));
+        }
+    });
+}
+
 /// The engine fires: `cell * 16 + outcome`, or -1 before the player's
 /// fleet is placed or after the engine has won.
 #[unsafe(no_mangle)]
@@ -149,9 +153,12 @@ pub extern "C" fn bs_engine_fire() -> i32 {
         if s.engine.won() {
             return -1;
         }
-        // The player fires next: the engine knows how close they are.
-        s.shooter.race(&s.engine_fleet, &s.player);
-        let c = s.shooter.choose(&s.engine, &mut s.rng);
+        let c = if let Some((cell, rng)) = s.pending.take() {
+            s.rng = rng;
+            cell
+        } else {
+            s.shooter.choose_without_rollouts(&s.engine, &mut s.rng)
+        };
         let o = board.fire(c);
         s.engine.record(c, o);
         s.engine_shots.push(c);
@@ -171,16 +178,14 @@ pub extern "C" fn bs_engine_won() -> i32 {
     with(|s| s.engine.won() as i32)
 }
 
-/// Slot of the engine's ship `ship`: for the reveal once the game is over
-/// (-1 before then).
+/// Close the board (including on resignation) and return the five slots
+/// for the reveal. Read the bytes before calling the engine again.
 #[unsafe(no_mangle)]
-pub extern "C" fn bs_engine_slot(ship: i32) -> i32 {
+pub extern "C" fn bs_reveal() -> *const u8 {
     with(|s| {
-        if s.player.won() || s.engine.won() {
-            s.engine_fleet.slots[ship as usize] as i32
-        } else {
-            -1
-        }
+        s.our_board = None;
+        s.pending = None;
+        s.engine_fleet.slots.as_ptr()
     })
 }
 
@@ -195,29 +200,50 @@ pub extern "C" fn bs_finish() {
     });
 }
 
-/// Recomputes the engine's belief about the player's fleet; read it with
-/// `bs_heat`.
+/// Return the 100 probabilities in board order. The caller copies them
+/// before the next call, which could grow WebAssembly memory.
 #[unsafe(no_mangle)]
-pub extern "C" fn bs_update_heat() {
+pub extern "C" fn bs_update_heat() -> *const f32 {
     with(|s| {
-        let chances = s.shooter.chances(&s.engine);
-        for (h, c) in s.heat.iter_mut().zip(chances) {
-            *h = c as f32;
-        }
-    });
+        s.heat = s.shooter.chances(&s.engine).map(|c| c as f32);
+        s.heat.as_ptr()
+    })
 }
 
-/// What the engine expects of the player's next fleet: the chance that its
-/// ships all lie apart (`kind` 0), that some meet at a corner but none
-/// share an edge (1), or that some share an edge (2).
-#[unsafe(no_mangle)]
-pub extern "C" fn bs_spacing(kind: i32) -> f32 {
-    with(|s| s.shooter.habits.belief()[kind as usize] as f32)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// The chance, as the engine sees it, that `cell` of the player's fleet
-/// holds a ship.
-#[unsafe(no_mangle)]
-pub extern "C" fn bs_heat(cell: i32) -> f32 {
-    with(|s| s.heat[cell as usize])
+    #[test]
+    fn pondering_is_speculative_and_does_not_change_play() {
+        let play = |ponder: bool| {
+            SESSION.with_borrow_mut(|s| *s = None);
+            let mut results = Vec::new();
+            for _ in 0..2 {
+                bs_new_game(42.0);
+                assert_eq!(bs_set_fleet(0, 20, 40, 60, 80), 1);
+                for i in 0..4 {
+                    if ponder {
+                        bs_ponder();
+                        bs_ponder();
+                        with(|s| {
+                            assert!(s.pending.is_some());
+                            assert_eq!(s.engine.shots_fired(), i);
+                        });
+                    }
+                    results.push(bs_player_fire(i as i32));
+                    results.push(bs_engine_fire());
+                }
+                if ponder {
+                    bs_ponder(); // discarded on resignation
+                }
+                bs_reveal();
+                assert_eq!(bs_engine_fire(), -1);
+                bs_finish();
+                with(|s| results.extend(s.engine_fleet.slots.map(i32::from)));
+            }
+            results
+        };
+        assert_eq!(play(true), play(false));
+    }
 }

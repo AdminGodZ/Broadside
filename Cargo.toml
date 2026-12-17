@@ -19,5 +19,6 @@ debug = "line-tables-only" # keeps profiler output readable
 # The browser build (`--profile wasm --target wasm32-unknown-unknown`): small download.
 [profile.wasm]
 inherits = "release"
+opt-level = 2
 debug = false
 strip = true
