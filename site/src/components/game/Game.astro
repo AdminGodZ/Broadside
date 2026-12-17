@@ -104,7 +104,7 @@ const tally = "m-0 flex list-none flex-wrap gap-x-3.5 gap-y-1.5 p-0 text-[.95rem
         if (taken.size === 17) break;
       }
       const home = $("home"), layer = home.querySelector(".layer"), shipRows = $("dock-ships").querySelectorAll(".ship-row");
-      home.dataset.fleet = JSON.stringify({ fleet, saved });
+      home.dataset.fleet = JSON.stringify(fleet);
       fleet.forEach((slot, s) => {
         const len = SHIPS[s][1], cells = cellsOf(len, slot), start = slot >> 1, v = slot & 1;
         const hull = document.createElement("div");
@@ -117,7 +117,11 @@ const tally = "m-0 flex list-none flex-wrap gap-x-3.5 gap-y-1.5 p-0 text-[.95rem
       $("it-shots").textContent = "5 of 5 placed";
       // Ready to start; pressed before game.ts is in, it notes that, and game.ts starts the battle.
       $("start").disabled = false;
-      $("start").addEventListener("click", (e) => (e.currentTarget.dataset.pressed = "1"), { once: true });
+      $("start").addEventListener("click", (e) => {
+        e.currentTarget.dataset.pressed = "1";
+        e.currentTarget.disabled = true;
+        $("msg").textContent = TEXT.starting;
+      }, { once: true });
       const msg = $("msg"), sub = document.createElement("span");
       msg.textContent = TEXT.ready;
       sub.className = "msg-sub";
@@ -204,8 +208,8 @@ const tally = "m-0 flex list-none flex-wrap gap-x-3.5 gap-y-1.5 p-0 text-[.95rem
   .game .cell.sinker { box-shadow: inset 0 0 0 2px var(--color-hit); border-radius: 4cqw; }
   .game .ring { position: absolute; inset: 9%; border: 2px solid var(--color-mark); border-radius: 50%; z-index: 2; }
   .game.placing #home .cell { cursor: pointer; }
-  .game .target .cell.open { cursor: crosshair; }
-  .game .target .cell.open:hover { background: color-mix(in oklab, var(--color-mark) 30%, transparent); }
+  .game .target.ready .cell.open { cursor: crosshair; }
+  .game .target .cell.pending, .game .target.ready .cell.open:hover { background: color-mix(in oklab, var(--color-mark) 30%, transparent); }
   @media (prefers-reduced-motion: no-preference) {
     .game .cell.fresh::after, .game .cell.fresh::before { animation: game-splash .35s ease-out; }
     @keyframes game-splash { from { scale: 2; opacity: 0; } }

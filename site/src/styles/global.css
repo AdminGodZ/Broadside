@@ -15,7 +15,6 @@
   --hit: #c8372d;        /* signal red, for hits only */
   --mark: #e0a100;       /* the latest shot and keyboard focus */
   --good: #1f7a4d;       /* a win, a ship in place */
-  --grain-opacity: .5;
   /* Saira Stencil One comes inline with the page (src/fonts/stencil.css, from scripts/fonts.mjs). */
   --stencil: "Saira Stencil One", "Arial Narrow", Impact, sans-serif;
   color-scheme: light;
@@ -23,12 +22,12 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --paper: #0e1b2c; --water: #132439; --ink: #e4e8e1; --ink-soft: #9aa9ba; --rule: #26394f;
-    --hit: #ef5f4c; --mark: #f2bd2c; --good: #4cc08a; --grain-opacity: .22; color-scheme: dark;
+    --hit: #ef5f4c; --mark: #f2bd2c; --good: #4cc08a; color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
   --paper: #0e1b2c; --water: #132439; --ink: #e4e8e1; --ink-soft: #9aa9ba; --rule: #26394f;
-  --hit: #ef5f4c; --mark: #f2bd2c; --good: #4cc08a; --grain-opacity: .22; color-scheme: dark;
+  --hit: #ef5f4c; --mark: #f2bd2c; --good: #4cc08a; color-scheme: dark;
 }
 
 @theme inline {
@@ -58,24 +57,17 @@
 @custom-variant os-mobile (html[data-os="mobile"] &);
 
 @layer base {
-  /* Until Newsreader is in (at most 0.6 s): see Base.astro. */
-  .fonts-wait body { visibility: hidden; }
   html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
   @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
   body {
     background-color: var(--color-paper);
     color: var(--color-ink);
     font: 400 1.125rem/1.6 var(--font-serif);
-    font-optical-sizing: auto;
+    /* A small repeating tile of translucent ink, painted with the paper. */
+    background-image: url("../assets/grain.png");
     padding-left: max(16px, env(safe-area-inset-left, 0px));
     padding-right: max(16px, env(safe-area-inset-right, 0px));
     -webkit-font-smoothing: antialiased;
-  }
-  /* Paper grain: fine noise over the whole page, fixed so it doesn't scroll. */
-  body::before {
-    content: ""; position: fixed; inset: 0; pointer-events: none; z-index: -1;
-    opacity: var(--grain-opacity);
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .07 0 0 0 0 .16 0 0 0 0 .29 0 0 0 .09 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
   }
   /* Tailwind's reset drops the underline; links in running text keep it. Standalone links
      (navigation, icon links) opt out with no-underline and underline on hover. */

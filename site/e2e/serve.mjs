@@ -1,7 +1,6 @@
 // Serves dist/ for the end-to-end tests as Vercel serves it: clean addresses
 // (/play is dist/play/index.html), no trailing slash, and the headers vercel.json
-// sets (the security headers; assets under /_astro/ cached for good, while pages
-// are checked every time).
+// sets (the security headers; assets under /_astro/ cached for good, with /play cached briefly).
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, join, normalize } from "node:path";

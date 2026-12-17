@@ -5,6 +5,7 @@
 // and the release attaches it.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 
 const DIST = join(import.meta.dirname, "..", "dist");
 const SITE = "https://broadside.admingod.ch";
@@ -19,24 +20,34 @@ const fail = (why) => {
   process.exit(1);
 };
 
-let html = readFileSync(join(DIST, "play", "index.html"), "utf8");
+const play = join(DIST, "play", "index.html");
+let html = readFileSync(play, "utf8").replace(/<link rel="modulepreload"[^>]*>/g, "");
 
 // The script: one module, with no imports of its own (a split chunk would need bundling here).
 const scripts = [...html.matchAll(/<script type="module" src="(\/_astro\/[^"]+\.js)"><\/script>/g)];
 if (scripts.length !== 1) fail(`expected one module script on /play, found ${scripts.length}`);
-const js = file(scripts[0][1]).toString("utf8");
+// The game module appears near the end of /play. Let the parser start it
+// from the head, and the home page warm it alongside the engine on intent.
+const moduleUrl = scripts[0][1];
+const home = join(DIST, "index.html");
+const index = readFileSync(home, "utf8");
+if (!index.includes("data-play-module")) fail("missing play module hint on home page");
+writeFileSync(home, index.replace(/data-play-module(?:="[^"]*")?/, `data-play-module="${moduleUrl}"`));
+writeFileSync(play, html.replace("</head>", `<link rel="modulepreload" href="${moduleUrl}"></head>`));
+
+const js = file(moduleUrl).toString("utf8");
 if (/(^|[;\s])import[\s{(*"']/.test(js.replace(/import\.meta/g, ""))) fail("the play script imports another chunk");
 const wasm = js.match(/\/_astro\/[\w.-]+\.wasm/)?.[0] ?? fail("no engine (.wasm) referenced by the play script");
 html = html.replace(
   scripts[0][0],
-  `<script>window.BROADSIDE_WASM = "${file(wasm).toString("base64")}";</script>\n<script type="module">${js.replace(/<\/script/gi, "<\\/script")}</script>`,
+  `<script>window.BROADSIDE_WASM = "${gzipSync(file(wasm), { level: 9 }).toString("base64")}";</script>\n<script type="module">${js.replace(/<\/script/gi, "<\\/script")}</script>`,
 );
 
 // Stylesheets inline; font and engine preloads dropped (both are inline now).
 html = html.replace(/<link rel="stylesheet" href="(\/_astro\/[^"]+\.css)"\s*\/?>/g, (_, url) => `<style>${inlineAssets(file(url).toString("utf8"))}</style>`);
 html = html.replace(/<link rel="preload"[^>]*as="(?:font|fetch)"[^>]*>/g, "");
-// Fetching the site's pages ahead (Base.astro) means nothing in a file opened from disk.
-html = html.replace(/<script\b[^>]*>(?:(?!<\/script>)[\s\S])*<\/script>/g, (tag) => (tag.includes("speculationrules") ? "" : tag));
+// Neither the engine nor a navigation needs a fetch in the offline file.
+html = html.replace(/<script\b[^>]*(?:type="speculationrules"|data-engine=)[^>]*>[\s\S]*?<\/script>/g, "");
 html = inlineAssets(html);
 
 // Links back to the site, absolute; a canonical link is meaningless in a local file.

@@ -2,6 +2,7 @@
 // The engine replaying real games it played (src/data/games.json, recorded by
 // `cargo run --release -p broadside-core --example record_games`). The empty board
 // is drawn here, so it's in the page at the first paint; the script plays on it.
+import { REPLAY_CAPTION } from "../../scripts/fonts.mjs";
 const lines = Array.from({ length: 9 }, (_, i) => (i + 1) * 10);
 ---
 
@@ -16,7 +17,7 @@ const lines = Array.from({ length: 9 }, (_, i) => (i + 1) * 10);
     <g class="shots"></g>
   </svg>
   <figcaption class="mt-3 flex flex-wrap justify-between gap-x-4 gap-y-0.5 text-[.95rem] text-ink-soft italic">
-    <span>A real game by the engine, replayed.</span>
+    <span>{REPLAY_CAPTION}</span>
     {/* Two digits' room for the count (games here take under 100 shots), so going from 9 to 10 moves nothing. */}
     <span class="text-ink not-italic tabular-nums">Shot <span id="replay-shot" class="inline-block min-w-[2ch]">0</span></span>
   </figcaption>
@@ -24,8 +25,6 @@ const lines = Array.from({ length: 9 }, (_, i) => (i + 1) * 10);
 
 <script>
   import games from "../data/games.json";
-
-  type Game = { ships: number[][]; shots: number[] };
 
   const SVG = "http://www.w3.org/2000/svg";
   const SHOT_MS = 420; // time between shots
@@ -66,59 +65,74 @@ const lines = Array.from({ length: 9 }, (_, i) => (i + 1) * 10);
     el("line", { x1: x - 2, y1: y + 2, x2: x + 2, y2: y - 2 }, g);
   }
 
-  /** Draws `game` up to shot `upto`: its shots, and the ships sunk by then. */
-  function render(layers: { ships: Element; shots: Element }, game: Game, upto = game.shots.length) {
-    layers.ships.replaceChildren();
-    layers.shots.replaceChildren();
-    const fired = new Set(game.shots.slice(0, upto));
-    const occupied = new Set(game.ships.flat());
-    for (const cells of game.ships) if (cells.every((c) => fired.has(c))) drawShip(layers.ships, cells);
-    for (const c of game.shots.slice(0, upto)) drawShot(layers.shots, c, occupied.has(c));
-  }
+  function start() {
+    const svg = document.querySelector<SVGSVGElement>("#board")!;
+    const status = document.querySelector<HTMLElement>("#replay-shot")!;
+    const ships = svg.querySelector(".ships")!;
+    const shots = svg.querySelector(".shots")!;
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let index = 0, turn = 0;
+    const shipAt = new Map<number, number[]>();
+    const fired = new Set<number>();
+    let latest: SVGElement | undefined;
 
-  const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+    function reset() {
+      ships.replaceChildren();
+      shots.replaceChildren();
+      ships.classList.remove("fading");
+      shots.classList.remove("fading");
+      turn = 0;
+      fired.clear();
+      shipAt.clear();
+      for (const ship of games[index].ships) for (const c of ship) shipAt.set(c, ship);
+      status.textContent = "0";
+    }
 
-  async function start() {
-    const svg = document.querySelector<SVGSVGElement>("#board");
-    const status = document.querySelector<HTMLElement>("#replay-shot");
-    const ships = svg?.querySelector(".ships");
-    const shots = svg?.querySelector(".shots");
-    if (!svg || !status || !ships || !shots) return;
-    const layers = { ships, shots };
-    const all = games as Game[];
+    function shoot() {
+      const cell = games[index].shots[turn++];
+      const ship = shipAt.get(cell);
+      fired.add(cell);
+      drawShot(shots, cell, !!ship);
+      if (ship?.every((c) => fired.has(c))) drawShip(ships, ship);
+      if (!reduced) {
+        latest?.remove();
+        latest = el("circle", { class: "latest", cx: cx(cell), cy: cy(cell), r: 4 }, shots);
+        status.textContent = String(turn);
+      }
+    }
 
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      render(layers, all[0]);
-      status.textContent = String(all[0].shots.length);
+    reset();
+    if (reduced) {
+      while (turn < games[0].shots.length) shoot();
+      status.textContent = String(turn);
       return;
     }
 
-    // Only animate while the board is on screen and the tab is visible.
-    let onScreen = true;
-    new IntersectionObserver(([entry]) => (onScreen = entry.isIntersecting)).observe(svg);
-    const whileVisible = async () => {
-      while (!onScreen || document.hidden) await wait(400);
-    };
-
-    for (let g = 0; ; g = (g + 1) % all.length) {
-      const game = all[g];
-      layers.ships.classList.remove("fading");
-      layers.shots.classList.remove("fading");
-      render(layers, game, 0);
-      status.textContent = "0";
-      for (let i = 1; i <= game.shots.length; i++) {
-        await wait(SHOT_MS);
-        await whileVisible();
-        render(layers, game, i);
-        const cell = game.shots[i - 1];
-        el("circle", { class: "latest", cx: cx(cell), cy: cy(cell), r: 4 }, layers.shots);
-        status.textContent = String(i); // the count only, not which ships are down
-      }
-      await wait(HOLD_MS);
-      layers.ships.classList.add("fading");
-      layers.shots.classList.add("fading");
-      await wait(600);
+    // Keep at most one timer and none while hidden, including during the
+    // end-of-game hold and fade. Resume the same step on return.
+    let visible = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function schedule() {
+      clearTimeout(timer);
+      if (!visible || document.hidden) return;
+      const finished = turn === games[index].shots.length;
+      const fading = shots.classList.contains("fading");
+      timer = setTimeout(() => {
+        if (fading) {
+          index = (index + 1) % games.length;
+          reset();
+        } else if (finished) {
+          ships.classList.add("fading");
+          shots.classList.add("fading");
+        } else shoot();
+        schedule();
+      }, fading ? 600 : finished ? HOLD_MS : SHOT_MS);
     }
+    document.addEventListener("visibilitychange", schedule);
+    new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      schedule();
+    }).observe(svg);
   }
 
   start();

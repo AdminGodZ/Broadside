@@ -1,12 +1,13 @@
 // The browser game's logic and drawing. The engine (engine.ts) runs in a worker,
-// so every call to it is a batch answered later. Cells are row * 10 + col;
+// so every call to it is answered asynchronously. Cells are row * 10 + col;
 // placement slots are top-left cell * 2 + vertical; outcomes 0 miss, 1 hit,
 // 2 + ship for a sinking.
-import { type Batch, type Call, type Engine, loadEngine } from "./engine";
+import { type Engine, loadEngine } from "./engine";
+import type { Command } from "./runtime";
 import { SHIPS, TEXT, cellName as name } from "./shared";
 
 type Phase = "loading" | "placing" | "battle" | "over";
-interface Side { shots: Map<number, number>; sunk: number[]; count: number; last: number | null; fresh: number | null }
+interface Side { shots: Map<number, number>; sunk: number[]; count: number; last: number | null }
 interface Chart { cells: HTMLButtonElement[]; layer: HTMLDivElement }
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -40,21 +41,19 @@ function randomSlots(): number[] {
     if (clear) return slots;
   }
 }
-const newSide = (): Side => ({ shots: new Map(), sunk: [], count: 0, last: null, fresh: null });
+const newSide = (): Side => ({ shots: new Map(), sunk: [], count: 0, last: null });
 
-let E: Engine;
+let engine: Promise<Engine>;
+let inWorker = false;
 const S = {
   phase: "loading" as Phase,
   fleet: [null, null, null, null, null] as (number | null)[],
   selected: null as number | null, // the ship in hand while placing
   vertical: false,
   hover: null as number | null,
-  fresh: null as number | "all" | null,
-  reveal: null as number[] | null,
   you: newSide(), // your shots at the engine
   it: newSide(), // the engine's at you
   yourTurn: true,
-  thinking: false,
   record: { w: 0, l: 0, winShots: [] as number[] },
 };
 
@@ -63,25 +62,33 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
 }
 
 /** A chart from the page's markup (Chart.astro), with its cells wired up. */
-function chart(root: HTMLElement, onCell: (i: number | null, kind: "click" | "enter" | "leave") => void): Chart {
+function chart(root: HTMLElement, click: (i: number) => void, hover?: (i: number | null) => void): Chart {
   const sea = root.querySelector<HTMLDivElement>(".sea")!;
   const cells = [...sea.querySelectorAll<HTMLButtonElement>(".cell")];
-  cells.forEach((b, i) => {
-    b.addEventListener("click", () => onCell(i, "click"));
-    b.addEventListener("pointerenter", () => onCell(i, "enter"));
-    b.addEventListener("focus", () => onCell(i, "enter"));
-  });
-  sea.addEventListener("pointerleave", () => onCell(null, "leave"));
+  const delegate = (action: (i: number) => void) => (e: Event) => {
+    const cell = (e.target as Element).closest<HTMLButtonElement>(".cell");
+    if (cell) action(cells.indexOf(cell));
+  };
+  sea.addEventListener("click", delegate(click));
+  if (hover) {
+    sea.addEventListener("pointerover", delegate(hover));
+    sea.addEventListener("focusin", delegate(hover));
+    sea.addEventListener("pointerleave", () => hover(null));
+  }
   return { cells, layer: sea.querySelector<HTMLDivElement>(".layer")! };
 }
 
 let target: Chart, home: Chart;
+let hulls: HTMLElement[], rows: HTMLButtonElement[];
+let occupied = new Map<number, number>();
+let ghost: HTMLElement, ring: HTMLElement;
+let hovered: HTMLElement | undefined;
 
 // ---------- placement ----------
-function occupiedBy(except: number) {
+function fleetCells() {
   const occ = new Map<number, number>();
   S.fleet.forEach((slot, s) => {
-    if (slot !== null && s !== except) placed(SHIPS[s][1], slot).forEach((c) => occ.set(c, s));
+    if (slot !== null) placed(SHIPS[s][1], slot).forEach((c) => occ.set(c, s));
   });
   return occ;
 }
@@ -92,27 +99,25 @@ const nextUnplaced = () => {
 function pick(s: number) {
   // Picking the ship already in hand puts it back where it was; the next unplaced ship, if any, comes to hand.
   S.selected = S.selected === s && S.fleet[s] !== null ? nextUnplaced() : s;
-  render();
+  renderPlacement();
 }
+const overlaps = (cells: number[], ship: number) => cells.some((c) => occupied.has(c) && occupied.get(c) !== ship);
 function placeAt(cell: number) {
   const s = S.selected;
+  const ship = occupied.get(cell);
   if (s === null) {
-    // Nothing in hand: a click on a ship picks it up.
-    const occ = occupiedBy(-1);
-    if (occ.has(cell)) pick(occ.get(cell)!);
+    if (ship !== undefined) pick(ship);
     return;
   }
-  const occ = occupiedBy(s);
   const slot = cell * 2 + (S.vertical ? 1 : 0);
   const cells = cellsOf(SHIPS[s][1], slot);
-  if (cells && !cells.some((c) => occ.has(c))) {
+  if (cells && !overlaps(cells, s)) {
     S.fleet[s] = slot;
-    S.fresh = s;
     S.selected = nextUnplaced();
     note(`${SHIPS[s][0]} placed at ${span(cells)}.`);
-    render();
-  } else if (occ.has(cell)) {
-    pick(occ.get(cell)!); // a click on another ship swaps to it; the one in hand stays where it was
+    renderPlacement(s);
+  } else if (ship !== undefined && ship !== s) {
+    pick(ship); // a click on another ship swaps to it; the one in hand stays where it was
   } else {
     flash(cells ? "It would overlap another ship." : `The ${SHIPS[s][0]} runs off the chart there.`);
   }
@@ -120,117 +125,145 @@ function placeAt(cell: number) {
 function randomFleet() {
   S.fleet = randomSlots();
   S.selected = null;
-  S.fresh = "all";
   note(TEXT.random);
-  render();
+  renderPlacement("all");
 }
 function clearFleet() {
   S.fleet = [null, null, null, null, null];
   S.selected = 0;
   note(null);
-  render();
+  renderPlacement();
 }
 function setVertical(v: boolean) {
   S.vertical = v;
-  render();
+  renderPlacement();
 }
 
 // ---------- battle ----------
-/** Runs calls on the engine. Should it fail, the game stops there with the reason shown. */
-const call = (batch: Batch) =>
-  E.run(batch).catch((err: Error) => {
-    stopped(`The engine stopped: ${err.message}.`);
-    return new Promise<never>(() => {});
-  });
-/** Counts games, so an answer that comes back after its game was left (resigned, say) is dropped. */
 let game = 0;
-const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
-
-// The engine's belief about your fleet, shown when "Show where the engine expects your ships" is
-// ticked. It changes only when the engine fires or learns, so it's fetched then, with that call.
-const HEAT: Batch = [["bs_update_heat"], ...Array.from({ length: 100 }, (_, i): Call => ["bs_heat", i])];
-let heat: number[] | null = null;
-const wantHeat = () => $<HTMLInputElement>("heat").checked && (S.phase === "battle" || S.phase === "over");
-/** `batch`, and the heat map after it when it's shown; `took` applies the results. */
-function andHeat(batch: Batch) {
-  const withHeat = wantHeat();
-  return {
-    batch: withHeat ? [...batch, ...HEAT] : batch,
-    took: (results: number[]) => (heat = withHeat ? results.slice(batch.length + 1) : null),
-  };
-}
-function refreshHeat() {
-  if (!wantHeat() || !E) return;
-  const g = game, { batch, took } = andHeat([]);
-  call(batch).then((results) => {
-    if (g !== game) return;
-    took(results);
-    render();
-  });
-}
-
 let starting = false;
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const call = (command: Command) => engine.then((run) => run(command)).catch((err: Error) => {
+  stopped(`The engine stopped: ${err.message}.`);
+  return new Promise<never>(() => {});
+});
+
+// Only the latest request can change the overlay. A toggle, a shot, a
+// resignation or a new game can all supersede an outstanding reply.
+let heatRequest = 0;
+const heatOn = () => $<HTMLInputElement>("heat").checked;
+async function refreshHeat() {
+  const request = ++heatRequest;
+  if (!heatOn()) return renderHeat(null);
+  const values = await call(["bs_update_heat"]);
+  if (request === heatRequest && values instanceof Float32Array) renderHeat(values);
+}
+
 async function startBattle() {
   if (S.phase !== "placing" || starting) return;
   starting = true;
-  const [ok] = await call([["bs_set_fleet", ...(S.fleet as number[])]]);
+  clearTimeout(flashTimer);
+  $<HTMLButtonElement>("start").disabled = true;
+  $("dock").inert = true;
+  say(TEXT.starting, "Getting the engine ready.");
+  const [ok] = await call(["bs_set_fleet", ...(S.fleet as number[])]);
+  $("dock").inert = false;
   starting = false;
-  if (S.phase !== "placing") return;
-  if (!ok) return flash("Every ship needs a place on the chart.");
+  if (!ok) {
+    renderDock();
+    return flash("Every ship needs a place on the chart.");
+  }
   try {
     localStorage.setItem("broadside.fleet", JSON.stringify(S.fleet));
   } catch {}
   S.phase = "battle";
-  S.selected = null;
-  S.hover = null;
+  S.selected = S.hover = null;
   S.yourTurn = Math.random() < 0.5;
   log(S.yourTurn ? "Coin toss: you fire first" : "Coin toss: the engine fires first", "");
-  render();
-  if (S.yourTurn) refreshHeat();
-  else engineMove();
+  setBattle(true);
+  if (S.yourTurn) playerTurn();
+  else engineMove(true);
 }
-async function playerFire(cell: number) {
-  if (S.phase !== "battle" || !S.yourTurn || S.thinking || S.you.shots.has(cell)) return;
-  S.yourTurn = false; // one shot at a time
-  const g = game;
-  const [o, won] = await call([["bs_player_fire", cell], ["bs_player_won"]]);
-  if (g !== game || S.phase !== "battle") return;
-  if (o < 0) {
-    S.yourTurn = true;
-    return;
-  }
-  S.you.shots.set(cell, o);
-  S.you.count++;
-  S.you.fresh = cell;
-  if (o >= 2) S.you.sunk.push(o - 2);
-  log(`${name(cell)} ${o >= 2 ? SHIPS[o - 2][0] + " sunk" : OUT(o)}`, "you " + (o === 1 ? "h" : o >= 2 ? "s" : ""));
-  if (won) return finish(true);
-  render();
-  engineMove();
-}
-async function engineMove() {
-  S.thinking = true;
-  render();
-  // The engine thinks while the page shows it aiming: its shot lands after 0.22 s, or once
-  // it has decided, whichever is later.
-  const g = game, { batch, took } = andHeat([["bs_engine_fire"], ["bs_engine_won"]]);
-  const [results] = await Promise.all([call(batch), wait(220)]);
-  if (g !== game || S.phase !== "battle") return;
-  const [r, won] = results, cell = r >> 4, o = r & 15;
-  took(results);
-  S.it.shots.set(cell, o);
-  S.it.count++;
-  S.it.last = cell;
-  if (o >= 2) S.it.sunk.push(o - 2);
-  log(`${name(cell)} ${o >= 2 ? SHIPS[o - 2][0] + " sunk" : OUT(o)}`, "it " + (o === 1 ? "h" : o >= 2 ? "s" : ""));
-  S.thinking = false;
-  if (won) return finish(false);
+
+function playerTurn() {
   S.yourTurn = true;
-  render();
+  $("target").classList.add("ready");
+  say("Your shot", "Pick a cell in enemy waters.");
+  if (heatOn()) refreshHeat();
+  if (inWorker) call(["bs_ponder"]);
 }
+
+async function playerFire(cell: number) {
+  if (S.phase !== "battle" || !S.yourTurn || S.you.shots.has(cell)) return;
+  S.yourTurn = false;
+  $("target").classList.remove("ready");
+  const g = game;
+  const b = target.cells[cell];
+  b.classList.add("pending");
+  const [o, won] = await call(["bs_player_fire", cell]);
+  if (g !== game || S.phase !== "battle") return;
+  b.classList.remove("pending");
+  if (o < 0) return playerTurn();
+  record(S.you, target, cell, o);
+  if (won) return finish(true);
+  engineMove(false);
+}
+
+async function engineMove(first: boolean) {
+  say("The engine is aiming…", "It weighs every fleet that could be hiding.");
+  const g = game;
+  // Leave a beat to see the splash. The worker has already started choosing
+  // during the player's turn. Without it, use this time for the search.
+  // Resigning before the shot lands discards the choice.
+  if (!first) {
+    const pause = wait(120);
+    if (!inWorker) await call(["bs_ponder"]);
+    await pause;
+  }
+  if (g !== game || S.phase !== "battle") return;
+  const [r, won] = await call(["bs_engine_fire"]);
+  if (g !== game || S.phase !== "battle") return;
+  record(S.it, home, r >> 4, r & 15);
+  if (won) return finish(false);
+  playerTurn();
+}
+
+function record(side: Side, chart: Chart, cell: number, o: number) {
+  const mine = side === S.you;
+  const b = chart.cells[cell];
+  side.shots.set(cell, o);
+  side.count++;
+  if (side.last !== null) chart.cells[side.last].classList.remove("fresh");
+  side.last = cell;
+  const outcome = o >= 2 ? SHIPS[o - 2][0] + " sunk" : OUT(o);
+  if (o >= 2) {
+    side.sunk.push(o - 2);
+    $(mine ? "enemy-fleet" : "my-fleet").children[o - 2].classList.add("down");
+    if (!mine) hulls[o - 2].classList.add("sunk");
+  }
+  b.className = "cell fresh " + (o === 0 ? "miss" : "hit") + (mine && o >= 2 ? " sinker" : "");
+  if (mine) b.setAttribute("aria-label", name(cell) + ", " + outcome);
+  else {
+    ++heatRequest;
+    b.replaceChildren(ring);
+    labelHome(cell);
+  }
+  $(mine ? "you-shots" : "it-shots").textContent = (mine ? "" : "engine: ") + side.count + (side.count === 1 ? " shot" : " shots");
+  log(`${name(cell)} ${outcome}`, (mine ? "you " : "it ") + (o === 1 ? "h" : o >= 2 ? "s" : ""));
+}
+
 async function finish(youWon: boolean) {
+  if (S.phase !== "battle") return;
   S.phase = "over";
-  S.thinking = false;
+  S.yourTurn = false;
+  $("target").classList.remove("ready");
+  for (const cell of target.cells) {
+    cell.disabled = true;
+    cell.classList.remove("pending", "open");
+  }
+  $("resign").hidden = true;
+  $("new-game").hidden = false;
+  say("Game over", "Your fleet stays where it was for the next game.");
   if (youWon) {
     S.record.w++;
     S.record.winShots.push(S.you.count);
@@ -243,14 +276,25 @@ async function finish(youWon: boolean) {
     ? `<h3>Victory in ${S.you.count} shots</h3><p>You sank the engine's fleet first. It had ${17 - hits(S.it)} of your ship cells still to find.</p>`
     : `<h3>The engine wins in ${S.it.count} shots</h3><p>You had ${left} ship cell${left === 1 ? "" : "s"} left to find. Its fleet is outlined in enemy waters.</p>`;
   b.hidden = false;
-  render();
-  // Its fleet, for the reveal; then both sides of the engine learn from the game.
-  const g = game, { batch, took } = andHeat([...SHIPS.map((_, s): Call => ["bs_engine_slot", s]), ["bs_finish"]]);
-  const results = await call(batch);
+  $("rec-w").textContent = String(S.record.w);
+  $("rec-l").textContent = String(S.record.l);
+  const ws = S.record.winShots;
+  $("rec-avg").textContent = ws.length ? (ws.reduce((a, b) => a + b, 0) / ws.length).toFixed(1) : "–";
+
+  // Queue learning before another game can start, without holding up the
+  // reveal for the learner or for the final heat map.
+  const g = game;
+  const reveal = call(["bs_reveal"]);
+  call(["bs_finish"]);
+  if (heatOn()) refreshHeat();
+  const slots = await reveal;
   if (g !== game) return;
-  S.reveal = results.slice(0, SHIPS.length);
-  took(results);
-  render();
+  for (const b of $("target").querySelectorAll(".sinker")) b.classList.remove("sinker");
+  slots.forEach((slot, s) => {
+    const hull = el("div", { className: S.you.sunk.includes(s) ? "hull sunk" : "hull reveal" });
+    position(hull, SHIPS[s][1], slot);
+    target.layer.append(hull);
+  });
 }
 /** The fleet the player last went into battle with, if any. Game.astro checks it the same way before the first paint. */
 function savedFleet(): number[] | null {
@@ -262,17 +306,17 @@ function savedFleet(): number[] | null {
 }
 function newGame() {
   game++;
-  heat = null;
-  call([["bs_new_game", Math.random() * 2 ** 52]]);
-  Object.assign(S, { phase: "placing", selected: null, hover: null, reveal: null, thinking: false, fresh: null, you: newSide(), it: newSide() });
+  ++heatRequest;
+  call(["bs_new_game", Math.random() * 2 ** 52]);
+  Object.assign(S, { phase: "placing", selected: null, hover: null, you: newSide(), it: newSide() });
+  setBattle(false);
   $("log").replaceChildren();
   $("banner").hidden = true;
   const saved = savedFleet();
-  if (saved) {
-    S.fleet = saved;
-    note(TEXT.saved);
-  } else randomFleet();
-  render();
+  if (!saved) return randomFleet();
+  S.fleet = saved;
+  note(TEXT.saved);
+  renderPlacement();
 }
 
 // ---------- view ----------
@@ -290,16 +334,14 @@ function say(head: string, line: string) {
 function flash(text: string) {
   say(text, KEYS ? "Try another cell, or turn it with R." : "Try another cell, or turn it.");
   clearTimeout(flashTimer);
-  flashTimer = setTimeout(render, 1800);
+  flashTimer = setTimeout(renderStatus, 1800);
 }
 function log(text: string, cls: string) {
   $("log").prepend(el("li", { textContent: text, className: cls }));
 }
-function hull(layer: HTMLElement, len: number, slot: number, cls: string) {
+function position(d: HTMLElement, len: number, slot: number) {
   const start = slot >> 1, v = slot & 1, r = Math.floor(start / 10), c = start % 10;
-  const d = el("div", { className: "hull " + cls });
   d.style.cssText = `left:${c * 10}%;top:${r * 10}%;width:${(v ? 1 : len) * 10}%;height:${(v ? len : 1) * 10}%`;
-  layer.append(d);
 }
 const span = (cells: number[]) => `${name(cells[0])}–${name(cells[cells.length - 1])}`;
 const pips = (len: number) => {
@@ -309,23 +351,15 @@ const pips = (len: number) => {
 };
 
 function renderDock() {
-  $("dock-ships").replaceChildren(
-    ...SHIPS.map(([n, len], s) => {
-      const slot = S.fleet[s], sel = S.selected === s;
-      const b = el("button", { type: "button", className: "ship-row" + (slot !== null ? " placed" : "") + (sel ? " sel" : "") });
-      b.setAttribute("aria-pressed", String(sel));
-      const shape = el("span", { className: "shape" });
-      for (let k = 0; k < len; k++) shape.append(el("i"));
-      const label = el("span", { className: "name", textContent: n });
-      label.append(el("small", { textContent: `${len} cells` }));
-      const where = sel ? (slot !== null ? "Moving" : "In hand") : slot !== null ? span(placed(len, slot)) : "Not placed";
-      b.append(shape, label, el("span", { className: "where", textContent: where }));
-      b.addEventListener("click", () => pick(s));
-      const li = el("li");
-      li.append(b);
-      return li;
-    }),
-  );
+  rows.forEach((b, s) => {
+    const slot = S.fleet[s], sel = S.selected === s;
+    b.classList.toggle("placed", slot !== null);
+    b.classList.toggle("sel", sel);
+    b.setAttribute("aria-pressed", String(sel));
+    const where = sel ? (slot !== null ? "Moving" : "In hand") : slot !== null ? span(placed(SHIPS[s][1], slot)) : "Not placed";
+    const label = b.querySelector(".where")!;
+    if (label.textContent !== where) label.textContent = where;
+  });
   const ready = S.fleet.every((x) => x !== null);
   $<HTMLButtonElement>("start").disabled = !ready || S.selected !== null;
   $("dir-h").setAttribute("aria-pressed", String(!S.vertical));
@@ -338,143 +372,147 @@ function renderDock() {
       : TEXT.pickHint;
 }
 
-function renderTally(list: HTMLElement, sunk: number[]) {
-  list.replaceChildren(
-    ...SHIPS.map(([n, len], s) => {
-      const li = el("li", { className: "tally-ship" + (sunk.includes(s) ? " down" : "") });
-      li.append(pips(len), n);
-      return li;
-    }),
-  );
+function renderHover() {
+  const { selected, hover, vertical } = S;
+  const ship = selected === null && hover !== null ? occupied.get(hover) : undefined;
+  const next = ship === undefined ? undefined : hulls[ship];
+  if (hovered !== next) {
+    hovered?.classList.remove("hover");
+    next?.classList.add("hover");
+    hovered = next;
+  }
+  if (hover === null || selected === null) return ghost.remove();
+  const len = SHIPS[selected][1], slot = hover * 2 + Number(vertical);
+  const cells = cellsOf(len, slot);
+  const bad = !cells || overlaps(cells, selected);
+  ghost.classList.toggle("bad", bad);
+  // Off the chart, show just the part that fits.
+  position(ghost, cells ? len : 10 - (vertical ? Math.floor(hover / 10) : hover % 10), slot);
+  if (!ghost.parentNode) home.layer.append(ghost);
 }
 
-function render() {
-  const placing = S.phase === "placing";
-  const game = document.querySelector(".game")!;
-  game.classList.toggle("placing", placing);
-  game.classList.toggle("battle", !placing);
-  $("target-col").hidden = placing;
-  $("dock").hidden = !placing;
-  $("my-fleet").hidden = placing;
-  $("heat-toggle").hidden = placing;
-  $("log-box").hidden = placing;
-  const heatOn = $<HTMLInputElement>("heat").checked;
-  $("heat-scale").hidden = !heatOn;
+function labelHome(i: number, chance = "") {
+  const ship = occupied.get(i), o = S.it.shots.get(i);
+  const label = name(i) + (ship !== undefined ? ", " + SHIPS[ship][0] : "") +
+    (o === undefined ? "" : ", " + OUT(o)) + (chance ? `, engine's chance ${chance}` : "");
+  const b = home.cells[i];
+  if (b.getAttribute("aria-label") !== label) b.setAttribute("aria-label", label);
+}
 
-  // Enemy waters
-  target.layer.replaceChildren();
-  S.reveal?.forEach((slot, s) => hull(target.layer, SHIPS[s][1], slot, S.you.sunk.includes(s) ? "sunk" : "reveal"));
-  target.cells.forEach((b, i) => {
-    const o = S.you.shots.get(i);
-    b.className =
-      "cell" +
-      (o === undefined ? (S.phase === "battle" && S.yourTurn && !S.thinking ? " open" : "") : o === 0 ? " miss" : " hit") +
-      (o !== undefined && o >= 2 && !S.reveal ? " sinker" : "") +
-      (S.you.fresh === i ? " fresh" : "");
-    b.disabled = S.phase !== "battle";
-    b.setAttribute("aria-label", name(i) + (o === undefined ? "" : ", " + (o >= 2 ? SHIPS[o - 2][0] + " sunk" : OUT(o))));
-  });
-  S.you.fresh = null;
-
-  // Your fleet
-  home.layer.replaceChildren();
-  const occ = occupiedBy(-1);
-  const hoverShip = placing && S.selected === null && S.hover !== null ? occ.get(S.hover) ?? null : null;
+function renderPlacement(fresh?: number | "all") {
+  clearTimeout(flashTimer);
+  const before = occupied;
+  occupied = fleetCells();
+  for (const i of new Set([...before.keys(), ...occupied.keys()])) labelHome(i);
   S.fleet.forEach((slot, s) => {
-    if (slot === null) return;
-    const cls = S.it.sunk.includes(s) ? "sunk" : S.selected === s ? "lifted" : placing ? "movable" + (hoverShip === s ? " hover" : "") : "";
-    hull(home.layer, SHIPS[s][1], slot, cls + (S.fresh === s || S.fresh === "all" ? " fresh" : ""));
+    const h = hulls[s];
+    if (slot === null) return h.remove();
+    const cls = S.selected === s ? "hull lifted" : "hull movable";
+    h.className = cls + (fresh === s || fresh === "all" ? " fresh" : "");
+    position(h, SHIPS[s][1], slot);
+    if (!h.parentNode) home.layer.append(h);
   });
-  S.fresh = null;
-  if (placing && S.selected !== null && S.hover !== null) {
-    const len = SHIPS[S.selected][1], slot = S.hover * 2 + (S.vertical ? 1 : 0), cells = cellsOf(len, slot);
-    const others = occupiedBy(S.selected);
-    if (cells) hull(home.layer, len, slot, "ghost" + (cells.some((c) => others.has(c)) ? " bad" : ""));
-    else {
-      // Off the chart: show what fits, marked as not allowed.
-      const r = Math.floor(S.hover / 10), c = S.hover % 10;
-      hull(home.layer, S.vertical ? 10 - r : 10 - c, slot, "ghost bad");
-    }
-  }
-  const showHeat = heatOn && !placing && heat !== null;
+  hovered = undefined;
+  renderHover();
+  renderDock();
+  $("it-shots").textContent = `${S.fleet.filter((x) => x !== null).length} of 5 placed`;
+  renderStatus();
+}
+
+function renderStatus() {
+  const ready = S.fleet.every((x) => x !== null);
+  if (S.selected !== null) {
+    const [n, len] = SHIPS[S.selected];
+    const turn = KEYS ? "Press R to turn it." : "Turn it with Across or Down.";
+    say(S.fleet[S.selected] === null ? `Place your ${n}` : `Move your ${n}`, notice ?? `${len} cells, ${S.vertical ? "down" : "across"}. ${turn}`);
+  } else say(ready ? TEXT.ready : "Place your fleet", notice ?? TEXT.moveOn);
+  notice = null;
+}
+
+function setBattle(active: boolean) {
+  const root = document.querySelector(".game")!;
+  root.classList.toggle("placing", !active);
+  root.classList.toggle("battle", active);
+  for (const id of ["target-col", "my-fleet", "heat-toggle", "log-box", "resign"]) $(id).hidden = !active;
+  $("dock").hidden = active;
+  $("new-game").hidden = true;
+  $("heat-scale").hidden = !heatOn();
+  $("it-shots").textContent = "engine: 0 shots";
+  $("you-shots").textContent = "0 shots";
+  ghost.remove();
+  hovered = undefined;
+  for (const h of hulls) h.className = "hull";
+  target.layer.replaceChildren();
+  target.cells.forEach((b, i) => {
+    b.disabled = !active;
+    b.className = active ? "cell open" : "cell";
+    if (!active) b.setAttribute("aria-label", name(i));
+  });
   home.cells.forEach((b, i) => {
-    const o = S.it.shots.get(i);
-    b.className = "cell" + (o === undefined ? "" : o === 0 ? " miss" : " hit") + (S.it.last === i ? " fresh" : "");
-    // Not disabled in battle (a disabled cell gets no hover, so no figure); just out of the tab order.
-    b.tabIndex = placing ? 0 : -1;
-    b.replaceChildren();
-    let chance = "";
-    if (showHeat && o === undefined) {
-      const h = heat![i];
-      chance = h <= 0 ? "0%" : h >= 1 ? "100%" : h < 0.005 ? "under 1%" : h > 0.995 ? "over 99%" : Math.round(h * 100) + "%";
-      const d = el("span", { className: "heat" });
-      d.style.opacity = (h * 0.85).toFixed(3);
-      b.append(d, el("span", { className: "pct", textContent: `${name(i)}: ${chance}` }));
+    b.tabIndex = active ? -1 : 0;
+    if (!active && (b.childElementCount || b.className !== "cell")) {
+      b.className = "cell";
+      b.replaceChildren();
+      labelHome(i);
     }
-    if (S.it.last === i && !placing) b.append(el("span", { className: "ring" }));
-    const ship = occ.get(i);
-    b.setAttribute(
-      "aria-label",
-      name(i) + (ship !== undefined ? ", " + SHIPS[ship][0] : "") + (o === undefined ? "" : ", " + OUT(o)) + (chance ? `, engine's chance ${chance}` : ""),
-    );
   });
-
-  if (placing) renderDock();
-  else {
-    renderTally($("enemy-fleet"), S.you.sunk);
-    renderTally($("my-fleet"), S.it.sunk);
+  if (!active) return;
+  for (const list of [$("my-fleet"), $("enemy-fleet")]) {
+    list.replaceChildren(...SHIPS.map(([n, len]) => {
+      const li = el("li", { className: "tally-ship" });
+      li.append(pips(len), n);
+      return li;
+    }));
   }
-  $("you-shots").textContent = `${S.you.count} shot${S.you.count === 1 ? "" : "s"}`;
-  $("it-shots").textContent = placing
-    ? `${S.fleet.filter((x) => x !== null).length} of 5 placed`
-    : `engine: ${S.it.count} shot${S.it.count === 1 ? "" : "s"}`;
+}
 
-  // Status line and actions
-  $("resign").hidden = S.phase !== "battle";
-  $("new-game").hidden = S.phase !== "over";
-  if (placing) {
-    const ready = S.fleet.every((x) => x !== null);
-    if (S.selected !== null) {
-      const [n, len] = SHIPS[S.selected];
-      const turn = KEYS ? "Press R to turn it." : "Turn it with Across or Down.";
-      say(S.fleet[S.selected] === null ? `Place your ${n}` : `Move your ${n}`, notice ?? `${len} cells, ${S.vertical ? "down" : "across"}. ${turn}`);
-    } else say(ready ? TEXT.ready : "Place your fleet", notice ?? TEXT.moveOn);
-    notice = null;
-  } else if (S.phase === "battle") {
-    if (S.thinking) say("The engine is aiming…", "It weighs every fleet that could be hiding.");
-    else say("Your shot", "Pick a cell in enemy waters.");
-  } else if (S.phase === "over") {
-    say("Game over", "Your fleet stays where it was for the next game.");
-  }
-  $("rec-w").textContent = String(S.record.w);
-  $("rec-l").textContent = String(S.record.l);
-  const ws = S.record.winShots;
-  $("rec-avg").textContent = ws.length ? (ws.reduce((a, b) => a + b, 0) / ws.length).toFixed(1) : "–";
+function renderHeat(values: Float32Array | null) {
+  home.cells.forEach((b, i) => {
+    if (S.it.shots.has(i)) return;
+    if (!values) {
+      b.replaceChildren();
+      return labelHome(i);
+    }
+    const h = values[i];
+    const chance = h <= 0 ? "0%" : h >= 1 ? "100%" : h < 0.005 ? "under 1%" : h > 0.995 ? "over 99%" : Math.round(h * 100) + "%";
+    if (!b.firstChild) b.append(el("span", { className: "heat" }), el("span", { className: "pct" }));
+    const shade = b.firstElementChild as HTMLElement, pct = b.lastElementChild!;
+    shade.style.opacity = (h * 0.85).toFixed(3);
+    const text = `${name(i)}: ${chance}`;
+    if (pct.textContent !== text) pct.textContent = text;
+    labelHome(i, chance);
+  });
 }
 
 // ---------- boot ----------
 export function start() {
-  const engine = loadEngine();
-  // Start battle needs the engine; pressed before it is there, it waits for it.
-  const withEngine = (f: () => void) => () => (E ? f() : engine.then(f, () => {}));
-  target = chart($("target"), (i, kind) => {
-    if (kind === "click" && i !== null) playerFire(i);
+  engine = loadEngine().then(async ({ run, background }) => {
+    inWorker = background;
+    await run(["bs_new_game", Math.random() * 2 ** 52]);
+    return run;
   });
-  home = chart($("home"), (i, kind) => {
-    if (S.phase !== "placing") return;
-    if (kind === "click" && i !== null) placeAt(i);
-    else if (S.hover !== i) {
-      S.hover = i;
-      render();
-    }
+  engine.catch((err: Error) => stopped(`The engine could not start: ${err.message}.`));
+  target = chart($("target"), playerFire);
+  home = chart($("home"), (i) => {
+    if (S.phase === "placing" && !starting) placeAt(i);
+  }, (i) => {
+    if (S.phase !== "placing" || starting || S.hover === i) return;
+    S.hover = i;
+    renderHover();
   });
+  ghost = el("div", { className: "hull ghost" });
+  ring = el("span", { className: "ring" });
+  rows = [...document.querySelectorAll<HTMLButtonElement>("#dock-ships .ship-row")];
+  rows.forEach((row, s) => row.addEventListener("click", () => pick(s)));
+  const drawnHulls = home.layer.querySelectorAll<HTMLElement>(".hull");
+  hulls = SHIPS.map((_, s) => drawnHulls[s] ?? el("div"));
   // Keyboard navigation (Tab, arrows) turns focus rings on; a pointer turns them off again.
   document.addEventListener("keydown", (e) => {
     if (e.key === "Tab" || e.key.startsWith("Arrow")) document.documentElement.classList.add("kbd");
   });
   document.addEventListener("pointerdown", () => document.documentElement.classList.remove("kbd"));
   document.addEventListener("keydown", (e) => {
-    if (S.phase !== "placing" || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (S.phase !== "placing" || starting || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "r" || e.key === "R") setVertical(!S.vertical);
     if (e.key === "Escape" && S.selected !== null && S.fleet[S.selected] !== null) pick(S.selected);
   });
@@ -482,35 +520,23 @@ export function start() {
   $("dir-v").addEventListener("click", () => setVertical(true));
   $("random").addEventListener("click", randomFleet);
   $("clear").addEventListener("click", clearFleet);
-  $("start").addEventListener("click", withEngine(startBattle));
+  $("start").addEventListener("click", startBattle);
   $("resign").addEventListener("click", () => finish(false));
   $("new-game").addEventListener("click", newGame);
   $("heat").addEventListener("change", () => {
+    $("heat-scale").hidden = !heatOn();
     refreshHeat();
-    render();
   });
 
-  // Placing needs no engine: the fleet the page drew before its first paint (Game.astro), the
-  // saved one or a random one, is on the chart already; it's taken over as it is.
+  // Keep the hulls, labels and dock already drawn by Game.astro.
   S.phase = "placing";
-  const drawn = JSON.parse($("home").dataset.fleet ?? "null") as { fleet: number[]; saved: boolean } | null;
-  const saved = drawn ? null : savedFleet();
-  if (drawn || saved) {
-    S.fleet = drawn?.fleet ?? saved!;
-    note(drawn && !drawn.saved ? TEXT.random : TEXT.saved);
-    render();
+  const drawn = JSON.parse($("home").dataset.fleet ?? "null") as number[] | null;
+  if (drawn) {
+    S.fleet = drawn;
+    occupied = fleetCells();
+    for (const i of occupied.keys()) labelHome(i);
   } else randomFleet();
-  engine.then(
-    (e) => {
-      E = e;
-      if (S.phase === "placing") call([["bs_new_game", Math.random() * 2 ** 52]]); // keep the fleet, and any move already made
-      else newGame();
-    },
-    (err: Error) => stopped(`The engine could not start: ${err.message}.`),
-  );
-  // Start battle, pressed before this script was in (Game.astro notes it). After the engine's
-  // handler above, so the battle starts once the engine is in and has begun its game.
-  if ($("start").dataset.pressed) withEngine(startBattle)();
+  if ($("start").dataset.pressed) startBattle();
 }
 /** The engine is out: the game stops, with the reason in place of the status line. */
 function stopped(why: string) {

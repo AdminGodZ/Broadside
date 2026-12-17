@@ -150,12 +150,23 @@ const menuItem = "with-icon flex w-full cursor-pointer rounded py-1.5 pr-3 pl-2.
         if (uaData?.getHighEntropyValues) {
           uaData.getHighEntropyValues(["architecture"]).then((v) => v.architecture && pick(v.architecture === "x86"), () => {});
         } else if (os === "mac") {
-          try {
-            const gl = document.createElement("canvas").getContext("webgl");
-            const info = gl?.getExtension("WEBGL_debug_renderer_info");
-            const gpu = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : "";
-            if (/Intel|AMD|Radeon/i.test(gpu)) pick(true);
-          } catch {}
+          // The renderer hint can require starting the GPU. Only ask when
+          // the download section is approaching, off the parser's path.
+          new IntersectionObserver(([entry], observer) => {
+            if (!entry.isIntersecting) return;
+            observer.disconnect();
+            let gl;
+            try {
+              gl = document.createElement("canvas").getContext("webgl");
+              const info = gl?.getExtension("WEBGL_debug_renderer_info");
+              const gpu = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : "";
+              if (/Intel|AMD|Radeon/i.test(gpu)) pick(true);
+            } catch {
+              // Leave the default and the other systems menu available.
+            } finally {
+              gl?.getExtension("WEBGL_lose_context")?.loseContext();
+            }
+          }, { rootMargin: "300px" }).observe(document.getElementById("download"));
         }
       })();
     </script>
@@ -184,10 +195,11 @@ broadside.exe assist</code></pre>
 
 <script>
   // The lists are menus over the page: close one on a click elsewhere or on Escape.
-  for (const menu of document.querySelectorAll<HTMLDetailsElement>("#download details")) {
-    document.addEventListener("click", (e) => {
-      if (menu.open && !menu.contains(e.target as Node)) menu.open = false;
-    });
+  const menus = document.querySelectorAll<HTMLDetailsElement>("#download details");
+  document.addEventListener("click", (e) => {
+    for (const menu of menus) if (menu.open && !menu.contains(e.target as Node)) menu.open = false;
+  });
+  for (const menu of menus) {
     menu.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && menu.open) {
         menu.open = false;

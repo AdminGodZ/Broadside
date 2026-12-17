@@ -6,7 +6,7 @@ test.beforeEach(async ({ page }) => saveFleet(page));
 
 test("a whole game: started before the engine is in, played out, then another", async ({ page }) => {
   await page.goto("/play", { waitUntil: "commit" });
-  // Start battle as soon as it shows: it waits for the engine, which only loads after the page.
+  // Start battle as soon as it shows: it waits for the engine, which loads in parallel.
   await page.locator("#start").click();
   await expect(page.locator("#target-col")).toBeVisible();
   await expect(page.locator("#log li").last()).toHaveText(/^Coin toss: /);
@@ -43,9 +43,36 @@ test("Start battle pressed before the game's script is in still starts it", asyn
   await expect(page.locator("#start")).toBeEnabled();
   await page.locator("#start").click();
   await expect(page.locator("#start")).toHaveAttribute("data-pressed", "1"); // noted by the page's own script
+  await expect(page.locator("#msg")).toContainText("Starting battle");
+  await expect(page.locator("#start")).toBeDisabled();
   release();
   await expect(page.locator("#target-col")).toBeVisible();
   await expect(page.locator("#log li").last()).toHaveText(/^Coin toss: /);
+});
+
+test("a worker starts the battle while the font is still downloading", async ({ page }) => {
+  const downloads: string[] = [];
+  page.on("request", (req) => { if (req.url().endsWith(".wasm")) downloads.push(req.url()); });
+  // A successful game here must be using the worker, even with a slow font.
+  await page.addInitScript(() => {
+    WebAssembly.instantiate = () => { throw new Error("compiled on the page"); };
+  });
+  let release!: () => void;
+  const held = new Promise<void>((done) => (release = done));
+  await page.route(/\.woff2$/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  try {
+    await page.goto("/play", { waitUntil: "domcontentloaded" });
+    await page.locator("#start").click();
+    await expect(page.locator("#target.ready")).toBeVisible();
+    expect(await page.evaluate(() => document.fonts.status)).toBe("loading");
+    expect(downloads).toHaveLength(1);
+  } finally {
+    release();
+    await page.waitForLoadState("load");
+  }
 });
 
 test("the heat map shows where the engine expects your ships, and follows its shots", async ({ page }) => {
@@ -54,7 +81,11 @@ test("the heat map shows where the engine expects your ships, and follows its sh
   await page.locator("#heat").check();
   await expect(page.locator("#heat-scale")).toBeVisible();
   await expect(page.locator("#home .cell .heat").first()).toBeAttached();
+  const shades = await page.locator("#home .heat").elementHandles();
   await playOut(page, 5);
+  await expect(page.locator("#target .cell.fresh")).toHaveCount(1);
+  // All still-unshot cells retain their original overlay nodes.
+  expect(await page.evaluate((nodes) => nodes.filter((n) => n.isConnected).length, shades)).toBe(95);
   // Every cell the engine hasn't fired at carries its chance; the five it has, none.
   await expect(page.locator("#home .cell .heat")).toHaveCount(95);
   await expect(page.locator("#home .cell .pct").first()).toHaveText(/^[A-J]\d{1,2}: (\d+%|under 1%|over 99%)$/);
@@ -66,11 +97,11 @@ test("resigning while the engine aims: its shot never lands", async ({ page }) =
   await page.goto("/play");
   await page.locator("#start").click();
   await expect(page.locator("#target-col")).toBeVisible();
-  // In the page, so the resign comes inside the engine's 0.22 s.
+  // In the page, so the resign comes inside the engine's 0.12 s.
   const aiming = await page.evaluate(async () => {
     const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
     let open: HTMLButtonElement | null;
-    while (!(open = document.querySelector("#target .cell.open"))) await sleep(5);
+    while (!(open = document.querySelector("#target.ready .cell.open"))) await sleep(5);
     open.click();
     while (!document.getElementById("msg")!.textContent!.includes("aiming")) await sleep(1);
     document.getElementById("resign")!.click();
@@ -78,6 +109,7 @@ test("resigning while the engine aims: its shot never lands", async ({ page }) =
   });
   expect(aiming).toBe(true);
   await expect(page.locator("#banner h3")).toHaveText(/^The engine wins in \d+ shots$/);
+  await expect(page.locator("#target .reveal")).toHaveCount(5);
   await page.locator("#new-game").click();
   await page.waitForTimeout(600); // past when the engine's shot would have landed
   await expect(page.locator("#log li")).toHaveCount(0);
