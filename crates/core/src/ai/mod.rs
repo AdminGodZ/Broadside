@@ -211,7 +211,7 @@ impl Placer for ContraryPlacer {
 
 pub const SHOOTERS: &[&str] = &[
     "broadside",
-    "broadside:KEY=N,... (exact, cands, solve, nodes, deep, deepcands, afloat, samples, last, race, spread, cover, hunt, net, views, formations, replay; apart, corners, weight, repeats, hide)",
+    "broadside:KEY=N,... (exact, cands, solve, nodes, deep, deepcands, afloat, samples, last, race, spread, cover, hunt, net, views, loose, formations, replay; apart, corners, weight, repeats, hide)",
     "greedy",
     "density",
     "NAME@tiltA (expects tiltA placement)",
@@ -267,6 +267,8 @@ fn engine(name: &str) -> Option<engine::Broadside> {
                 }
             }
             "views" => s.views = v,
+            // In hundredths.
+            "loose" => s.loose = v as f64 / 100.0,
             // The cover rule's bonus, in points of a hit's chance.
             "cover" => s.cover = v as f64 / 100.0,
             "corners" => corners = Some(v as f64 / 100.0),
@@ -318,10 +320,7 @@ pub fn shooter(name: &str) -> Option<Box<dyn Shooter>> {
     if let Some((base, a)) = name.split_once("@tilt") {
         let prior = Some(placement::fitted(alpha(a)?));
         return Some(match base {
-            "density" => Box::new(baseline::Density {
-                prior,
-                weight: None,
-            }),
+            "density" => Box::new(baseline::Density { prior }),
             _ => Box::new(engine::Broadside {
                 prior,
                 learner: None,

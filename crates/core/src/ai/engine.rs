@@ -105,6 +105,11 @@ pub struct Search {
     /// With a network: the symmetries of the board it looks at a position
     /// under, 1 to 8. What it makes of them is averaged.
     pub views: usize,
+    /// With a network: 0 always takes the cell it likes best. At 1 the shot is
+    /// drawn by the odds it gives the best cells, which costs next to nothing
+    /// and keeps an opponent from knowing beforehand where we fire; between
+    /// and beyond, the odds are sharpened and flattened.
+    pub loose: f64,
 }
 
 pub struct Broadside {
@@ -261,6 +266,7 @@ impl Broadside {
                 formations: true,
                 replay: true,
                 views: 1,
+                loose: 0.0,
             },
             prior: None,
             learner: Some(Learner::default()),
@@ -337,23 +343,6 @@ impl Broadside {
             }
         }
         slots
-    }
-
-    /// A quick likeness of this engine: it adds up the ships' chances as if
-    /// they could overlap, with everything learned about where they lie.
-    pub(super) fn sketch(&self) -> super::baseline::Density {
-        let k = Knowledge::new();
-        let slots = self.slots(&k, &Posterior::cached(&k, 1));
-        super::baseline::Density {
-            prior: self.prior.clone(),
-            weight: slots.map(|w| {
-                let mut out = Box::new(*w);
-                for x in out.iter_mut().flatten() {
-                    *x = x.exp();
-                }
-                out
-            }),
-        }
     }
 
     /// The belief about the opponent's spacing now; `None` while it is what
@@ -460,6 +449,36 @@ pub fn best_random(pool: u128, scores: &[f64; CELLS], rng: &mut Rng) -> usize {
         }
     }
     rng.pick_bit(best.1)
+}
+
+/// Cells whose chance is a smaller share of the favourite's are left out.
+const FAINT: f64 = 0.1;
+
+/// The chances of the cells of `pool` when each is as likely as the
+/// exponential of its score, divided by `loose`.
+pub(super) fn odds(pool: u128, scores: &[f64; CELLS], loose: f64) -> Vec<(u8, f64)> {
+    let top = Bits(pool).map(|c| scores[c]).fold(f64::MIN, f64::max);
+    let mut out: Vec<(u8, f64)> = Bits(pool)
+        .map(|c| (c as u8, ((scores[c] - top) / loose).exp()))
+        .filter(|o| o.1 >= FAINT)
+        .collect();
+    let z: f64 = out.iter().map(|o| o.1).sum();
+    for o in &mut out {
+        o.1 /= z;
+    }
+    out
+}
+
+/// One of the cells, by their chances.
+pub(super) fn draw(odds: &[(u8, f64)], rng: &mut Rng) -> usize {
+    let mut r = rng.f64();
+    for &(c, p) in odds {
+        r -= p;
+        if r < 0.0 {
+            return c as usize;
+        }
+    }
+    odds[odds.len() - 1].0 as usize
 }
 
 /// Highest-scoring cell of `pool`, ties to the lowest cell. Rollouts need a
@@ -687,19 +706,9 @@ impl Broadside {
             Step::Hunt(h) => h,
         };
         if let Some(net) = &self.net {
-            let q = hunt.chances(k, self.prior.as_deref());
-            let mut scores = [0.0; CELLS];
-            let views = s.views.clamp(1, TRANSFORMS);
-            for t in (self.turn..).take(views).map(|t| t % TRANSFORMS) {
-                let own = net::unturn(&net.scores(&hunt.input(k, &q, t)), t);
-                for (s, o) in scores.iter_mut().zip(own) {
-                    *s += o;
-                }
-            }
-            if views == TRANSFORMS {
-                // Cells that mirror each other are now alike but for the
-                // rounding. Let chance decide between them.
-                scores = scores.map(|s| (s * 256.0).round());
+            let scores = self.judged(net, k, &hunt);
+            if s.loose > 0.0 {
+                return draw(&odds(hunt.pool, &scores, s.loose), rng);
             }
             return best_random(hunt.pool, &scores, rng);
         }
@@ -721,6 +730,45 @@ impl Broadside {
             }
         }
         best_random(pool, &scores, rng)
+    }
+
+    /// What the network makes of each cell, over all the views it takes: the
+    /// more, the better; as logarithms of how readily it would fire there.
+    pub(super) fn judged(&self, net: &Net, k: &Knowledge, hunt: &Hunt) -> [f64; CELLS] {
+        let q = hunt.chances(k, self.prior.as_deref());
+        let views = self.search.views.clamp(1, TRANSFORMS);
+        let mut scores = [0.0; CELLS];
+        for t in (self.turn..).take(views).map(|t| t % TRANSFORMS) {
+            let own = net::unturn(&net.scores(&hunt.input(k, &q, t)), t);
+            for (s, o) in scores.iter_mut().zip(own) {
+                *s += o / views as f64;
+            }
+        }
+        if views == TRANSFORMS {
+            // Cells that mirror each other are now alike but for the
+            // rounding. Let chance decide between them.
+            scores = scores.map(|s| (s * 1024.0).round() / 1024.0);
+        }
+        scores
+    }
+
+    /// Where it would fire before any search, and how readily: the chances
+    /// of an engine that draws its shots, or the ties of one that does not.
+    pub(super) fn leaning(&self, k: &Knowledge, rng: &mut Rng) -> Vec<(u8, f64)> {
+        let h = match self.consider(k, self.search, rng) {
+            Step::Shot(c) => return vec![(c as u8, 1.0)],
+            Step::Search(_) => unreachable!("only for engines that do not search"),
+            Step::Hunt(h) => h,
+        };
+        match &self.net {
+            Some(net) => odds(h.pool, &self.judged(net, k, &h), 1.0),
+            None => {
+                let top = Bits(h.pool).map(|c| h.scores[c]).fold(f64::MIN, f64::max);
+                let ties: Vec<usize> = Bits(h.pool).filter(|&c| h.scores[c] == top).collect();
+                let each = 1.0 / ties.len() as f64;
+                ties.into_iter().map(|c| (c as u8, each)).collect()
+            }
+        }
     }
 
     /// How the next shot is to be found: outright, by search over the
@@ -1109,6 +1157,23 @@ mod tests {
 mod learner_tests {
     use super::*;
     use crate::game::Layout;
+
+    #[test]
+    fn shots_are_drawn_by_their_odds() {
+        let mut scores = [0.0; CELLS];
+        scores[7] = 2f64.ln();
+        scores[9] = -5.0;
+        scores[11] = 9.0;
+        // Cell 11 is not in the pool and 9 too unlikely to bother with.
+        let o = odds(1 << 7 | 1 << 8 | 1 << 9, &scores, 1.0);
+        assert_eq!(o.iter().map(|o| o.0).collect::<Vec<_>>(), [7, 8]);
+        assert!((o[0].1 - 2.0 / 3.0).abs() < 1e-12);
+        let mut rng = Rng::new(5);
+        let n = (0..30_000).filter(|_| draw(&o, &mut rng) == 7).count();
+        assert!((n as f64 / 30_000.0 - 2.0 / 3.0).abs() < 0.02, "{n}");
+        // Half as loose: the odds are squared.
+        assert!((odds(1 << 7 | 1 << 8, &scores, 0.5)[0].1 - 0.8).abs() < 1e-12);
+    }
 
     #[test]
     fn learner_keeps_uniform_prior_against_uniform_placement() {

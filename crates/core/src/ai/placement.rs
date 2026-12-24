@@ -344,7 +344,7 @@ impl Default for AdaptivePlacer {
 impl AdaptivePlacer {
     pub fn new() -> Self {
         Self {
-            trials: 150,
+            trials: 100,
             rivals: Default::default(),
             guard: true,
             defence: Default::default(),

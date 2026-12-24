@@ -4,7 +4,7 @@
 use super::Shooter;
 use super::placement::Tilt;
 use crate::bitboard::{Bits, CELLS, SIZE, neighbours4};
-use crate::fleet::{LENGTHS, SEGMENTS, SHIPS, SLOTS, THROUGH};
+use crate::fleet::{LENGTHS, SEGMENTS, SHIPS, THROUGH};
 use crate::game::Knowledge;
 use crate::rng::Rng;
 use std::sync::Arc;
@@ -129,8 +129,6 @@ impl Shooter for HuntTarget {
 #[derive(Default)]
 pub struct Density {
     pub prior: Option<Arc<Tilt>>,
-    /// What each placement counts for on top of that.
-    pub weight: Option<Box<[[f64; SLOTS]; SHIPS]>>,
 }
 
 impl Density {
@@ -155,7 +153,6 @@ impl Density {
                     100f64.powi(through as i32)
                 };
                 let w = w * self.prior.as_ref().map_or(1.0, |t| t.weight[s][slot]);
-                let w = w * self.weight.as_ref().map_or(1.0, |t| t[s][slot]);
                 for c in Bits(m) {
                     score[c] += w;
                 }
