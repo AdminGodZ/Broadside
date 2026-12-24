@@ -219,3 +219,55 @@ impl Rivals {
         field.into_iter().map(|f| f.2).collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Games of `shooter` against random fleets, watched by new rivals.
+    fn watched(shooter: &mut dyn Shooter, games: usize) -> Rivals {
+        let (mut rivals, mut rng) = (Rivals::new(), Rng::new(3));
+        for _ in 0..games {
+            let layout = Layout::random(&mut rng);
+            let shots = crate::sim::play_game(shooter, layout, &mut rng);
+            rivals.observe(&layout, &shots);
+        }
+        rivals
+    }
+
+    #[test]
+    fn opponents_are_told_apart_by_their_shots() {
+        let mut opponents: [(usize, Box<dyn Shooter>); 3] = [
+            (1, Box::new(Density::default())),
+            (2, Box::new(HuntTarget { parity: true })),
+            (3, Box::new(HuntTarget { parity: false })),
+        ];
+        for (i, shooter) in &mut opponents {
+            let trust = watched(shooter.as_mut(), 3).trust();
+            assert!((trust.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+            assert!(trust[*i] > 0.8, "opponent {i}: {trust:?}");
+        }
+    }
+
+    #[test]
+    fn fleets_that_pass_the_trials_last_longer() {
+        let mut density = Density::default();
+        let mut rivals = watched(&mut density, 3);
+        let mut rng = Rng::new(8);
+        let mut mean = |fleets: &[Layout]| {
+            let shots: usize = fleets
+                .iter()
+                .map(|&l| play_out(&mut density, l, &mut rng) as usize)
+                .sum();
+            shots as f64 / fleets.len() as f64
+        };
+        let mut draws = Rng::new(9);
+        let random: Vec<Layout> = (0..400).map(|_| Layout::random(&mut draws)).collect();
+        let hard: Vec<Layout> = (0..8)
+            .flat_map(|_| rivals.hardest(60, 5, &mut draws, |_, rng| Layout::random(rng)))
+            .collect();
+        assert_eq!(hard.len(), 40);
+        let (hard, random) = (mean(&hard), mean(&random));
+        assert!(hard > random + 3.0, "{hard} against {random}");
+    }
+}

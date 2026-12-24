@@ -723,10 +723,18 @@ mod tests {
 mod adaptive_tests {
     use super::*;
 
+    /// The placer that hides by the record alone, without trying fleets out.
+    fn hider() -> AdaptivePlacer {
+        AdaptivePlacer {
+            trials: 0,
+            ..AdaptivePlacer::new()
+        }
+    }
+
     #[test]
     fn adaptive_placers_stay_legal_while_learning() {
         let mut rng = Rng::new(4);
-        let (mut new, mut old) = (AdaptivePlacer::new(), LatenessPlacer::new());
+        let (mut new, mut old) = (hider(), LatenessPlacer::new());
         for g in 0..30 {
             let (a, b) = (new.place(&mut rng), old.place(&mut rng));
             assert!(Layout::new(a.slots).is_some() && Layout::new(b.slots).is_some());
@@ -741,7 +749,7 @@ mod adaptive_tests {
 
     #[test]
     fn hiding_puts_a_ship_where_the_opponent_looks_last() {
-        let mut p = AdaptivePlacer::new();
+        let mut p = hider();
         let mut rng = Rng::new(5);
         // The opponent sweeps the top half in reading order, then the game
         // is over: the bottom half is where it has not looked.
@@ -761,7 +769,7 @@ mod adaptive_tests {
 
     #[test]
     fn an_opponent_who_looks_where_a_hider_hides_is_noticed() {
-        let mut p = AdaptivePlacer::new();
+        let mut p = hider();
         let mut rng = Rng::new(6);
         // Top half first, in reading order: hiding in the bottom half pays.
         let top_first: Vec<usize> = (0..CELLS).take(70).collect();
