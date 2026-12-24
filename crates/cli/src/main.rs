@@ -35,7 +35,7 @@ Commands:
   count    Count every legal fleet layout (multithreaded brute force)
 
 Common options: --games N (1000)  --seed S (random)  --threads T (all cores)
-                --net FILE  weights for the hunting network, as `broadside-train` writes them
+                --net FILE  other weights for the hunting network, as `broadside-train` writes them
 ";
 
 /// Flags that take no value.
@@ -208,15 +208,12 @@ fn cmd_compare(o: &Opts) -> Result<(), String> {
         return Err("--fair needs random fleets and single games".into());
     }
     let net = ai::net::standard();
-    if fair && net.is_none() {
-        return Err("--fair needs a network to judge positions with".into());
-    }
     let run = |name: &str| {
         let start = Instant::now();
         let shooter = || ai::shooter(name).unwrap();
         let progress = progress(games);
         let played = if fair {
-            let judge = || ai::luck::Judge::new(net.clone().unwrap(), JUDGED);
+            let judge = || ai::luck::Judge::new(net.clone(), JUDGED);
             sim::fair_games(&shooter, &judge, games, seed, threads, &progress)
         } else {
             let placer = || ai::placer(&pl).unwrap();

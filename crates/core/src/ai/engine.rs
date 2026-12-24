@@ -268,7 +268,7 @@ impl Broadside {
             habits: Habits::neutral(),
             repeats: Repeats::new(),
             hiding: Hiding::new(),
-            net: net::standard(),
+            net: Some(net::standard()),
             turn: 0,
         }
     }

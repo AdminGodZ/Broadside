@@ -137,9 +137,11 @@ pub struct Net {
 
 static STANDARD: OnceLock<Arc<Net>> = OnceLock::new();
 
-/// The network engines use unless told otherwise.
-pub fn standard() -> Option<Arc<Net>> {
-    STANDARD.get().cloned()
+/// The network engines use unless told otherwise: trained by
+/// `broadside-train`, stored in half precision.
+pub fn standard() -> Arc<Net> {
+    let shipped = || Net::from_bytes(include_bytes!("hunt.net")).expect("weights that fit");
+    STANDARD.get_or_init(|| Arc::new(shipped())).clone()
 }
 
 /// Makes `net` the standard network, to try out new weights. Only before the
