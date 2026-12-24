@@ -215,6 +215,8 @@ const TABLE_MIN: usize = 4;
 /// Lines of play follow the cover rule in positions of at least this many
 /// placements; in smaller ones it gained nothing when measured.
 const COVER_MIN: usize = 8;
+/// From this many worlds on, counting all cells at once is quicker.
+const TALLY_MIN: usize = 24;
 /// Positions kept per table (about 50 bytes each).
 const TABLE_MAX: usize = 2_000_000;
 
@@ -306,10 +308,19 @@ impl<'a> Tree<'a> {
             or |= self.all[i];
             key ^= self.tags[i];
         }
+        (
+            self.summary(idx, hits, weight, and & !hits, or & !hits),
+            key,
+        )
+    }
+
+    /// The `Summary` of the worlds in `idx` from what they are known to have
+    /// in common.
+    fn summary(&self, idx: &[u32], hits: u128, weight: f64, and: u128, or: u128) -> Summary {
         // Only a cell every world holds can be one every world gives to
         // the same ship; mostly there is none, and the ships stay untouched.
         let mut forced = 0;
-        if and & !hits != 0 {
+        if and != 0 {
             let mut same = [u128::MAX; SHIPS];
             for &i in idx {
                 for (a, m) in same.iter_mut().zip(self.worlds[i as usize].ships) {
@@ -318,13 +329,23 @@ impl<'a> Tree<'a> {
             }
             forced = same.iter().fold(0, |a, m| a | m) & !hits;
         }
-        let s = Summary {
+        Summary {
             weight,
-            and: and & !hits,
-            or: or & !hits,
+            and,
+            or,
             forced,
-        };
-        (s, key)
+        }
+    }
+
+    /// `scan` for worlds of weight 1 whose counts per cell are known.
+    fn read(&self, idx: &[u32], hits: u128, occ: &[f64; CELLS]) -> Summary {
+        let n = idx.len() as f64;
+        let (mut and, mut or) = (0u128, 0u128);
+        for (c, &x) in occ.iter().enumerate() {
+            or |= ((x > 0.0) as u128) << c;
+            and |= ((x == n) as u128) << c;
+        }
+        self.summary(idx, hits, n, and, or)
     }
 
     /// The shot to fire with `hits` standing, given every world: the cell.
@@ -534,6 +555,9 @@ impl<'a> Tree<'a> {
     }
 
     fn counts(&self, x: &[u32], hits: u128) -> [f64; CELLS] {
+        if self.unit_weights && x.len() >= TALLY_MIN {
+            return self.tally(x, hits).map(|n| n as f64);
+        }
         let mut occ = [0.0; CELLS];
         for &i in x {
             for c in Bits(self.all[i as usize] & !hits) {
@@ -541,6 +565,49 @@ impl<'a> Tree<'a> {
             }
         }
         occ
+    }
+
+    /// How many of the worlds hold each unshot cell. All cells are counted at
+    /// once: bit `c` of `planes[j]` is bit `j` of the count of cell `c`, and
+    /// eight worlds at a time go through carry-save adders.
+    fn tally(&self, x: &[u32], hits: u128) -> [u32; CELLS] {
+        #[inline(always)]
+        fn add(a: u128, b: u128, c: u128) -> (u128, u128) {
+            let u = a ^ b;
+            (u ^ c, (a & b) | (u & c))
+        }
+        // Worlds are indexed by u32, so no count outgrows the planes.
+        let mut planes = [0u128; 33];
+        let (blocks, rest) = x.as_chunks::<8>();
+        let carry = |planes: &mut [u128; 33], mut c: u128, mut j: usize| {
+            while c != 0 {
+                (planes[j], c) = (planes[j] ^ c, planes[j] & c);
+                j += 1;
+            }
+        };
+        for block in blocks {
+            let w = block.map(|i| self.all[i as usize]);
+            let (s, a) = add(planes[0], w[0], w[1]);
+            let (s, b) = add(s, w[2], w[3]);
+            let (t, a2) = add(planes[1], a, b);
+            let (s, a) = add(s, w[4], w[5]);
+            let (s, b) = add(s, w[6], w[7]);
+            let (t, b2) = add(t, a, b);
+            let (f, eights) = add(planes[2], a2, b2);
+            (planes[0], planes[1], planes[2]) = (s, t, f);
+            carry(&mut planes, eights, 3);
+        }
+        for &i in rest {
+            carry(&mut planes, self.all[i as usize], 0);
+        }
+        let mut out = [0; CELLS];
+        let bits = usize::BITS - x.len().leading_zeros();
+        for (j, plane) in planes[..bits as usize].iter().enumerate() {
+            for c in Bits(plane & !hits) {
+                out[c] += 1 << j;
+            }
+        }
+        out
     }
 
     /// Likeliest cell with the cover bonus, lowest on ties. Keep the raw
@@ -670,7 +737,8 @@ impl<'a> Tree<'a> {
     /// Total shots to finish from the worlds in `x`, by the strongest policy
     /// the position's size allows. `y` and `z` are scratch of the same length;
     /// all three are overwritten. With `improve` off, play is greedy
-    /// and `z` stays untouched.
+    /// and `z` stays untouched. `known`: the counts per cell and the key of
+    /// `x`, if the caller has them.
     fn value(
         &mut self,
         x: &mut [u32],
@@ -678,13 +746,20 @@ impl<'a> Tree<'a> {
         z: &mut [u32],
         hits: u128,
         improve: bool,
-        counts: Option<&mut [f64; CELLS]>,
+        known: Option<(&mut [f64; CELLS], u128)>,
     ) -> f64 {
         if x.len() == 1 {
             let i = x[0] as usize;
             return self.weight[i] * (self.all[i] & !hits).count_ones() as f64;
         }
-        let (s, key) = self.scan(x, hits);
+        let (s, key, counts) = match known {
+            Some((occ, key)) => (self.read(x, hits, occ), key, Some(occ)),
+            None => {
+                let (s, key) = self.scan(x, hits);
+                (s, key, None)
+            }
+        };
+        let worlds_key = key;
         if let Some(v) = s.settled() {
             return v;
         }
@@ -741,15 +816,18 @@ impl<'a> Tree<'a> {
                 continue;
             }
             // On a miss most worlds survive. Subtract the discarded hits
-            // instead of counting the survivors again. Only unit weights:
+            // instead of going through the survivors again. Only unit weights:
             // rounding after subtraction can change a tie under a prior.
             let next = if o == 0 && self.unit_weights && r.len() >= 128 && r.len() > x.len() / 2 {
-                for &i in &y[r.end..] {
-                    for c in Bits(self.all[i as usize] & !hits) {
-                        occ[c] -= 1.0;
-                    }
+                for (o, n) in occ.iter_mut().zip(self.tally(&y[r.end..], hits)) {
+                    *o -= n as f64;
                 }
-                Some(&mut *occ)
+                // Tags cancel, so the rest of the key is left over too.
+                let gone = &y[r.end..];
+                let key = gone
+                    .iter()
+                    .fold(worlds_key, |k, &i| k ^ self.tags[i as usize]);
+                Some((&mut *occ, key))
             } else {
                 None
             };

@@ -67,14 +67,15 @@ struct Played {
 
 /// Plays a game with `judge` taking out the luck. The decisions go to `out`
 /// if it is played to learn from (shots drawn from the policy) rather than
-/// to be measured (best shots).
+/// to be measured (best shots); with them comes how much of what follows a
+/// shot counts toward its advantage per shot of distance.
 fn play(
     e: &Broadside,
     s: Search,
     judge: &mut Judge,
     layout: Layout,
     rng: &mut Rng,
-    out: Option<&mut Vec<Decision>>,
+    out: Option<(&mut Vec<Decision>, f32)>,
 ) -> Played {
     let mut a = Box::<Acts>::default();
     let mut board = Board::new(layout);
@@ -160,8 +161,7 @@ fn play(
         fired += 1.0 - judge.luck(&k, shot, outcome);
         k.record(shot, outcome);
     };
-    if let Some(out) = out {
-        const LAMBDA: f32 = 0.95;
+    if let Some((out, lambda)) = out {
         let (mut next, mut next_value, mut adv) = ((fired + rest) as f32, 0.0, 0.0);
         for d in game.iter_mut().rev() {
             if d.pool == 0 {
@@ -171,7 +171,7 @@ fn play(
             let at = d.cost;
             d.cost = next - at;
             next = at;
-            adv = d.cost + next_value - d.value + LAMBDA * adv;
+            adv = d.cost + next_value - d.value + lambda * adv;
             next_value = d.value;
             d.advantage = adv;
             d.target = d.value + adv;
@@ -192,7 +192,7 @@ fn play_many(
     games: u64,
     seed: u64,
     threads: usize,
-    learn: bool,
+    learn: Option<f32>,
 ) -> (Vec<Played>, Vec<Decision>) {
     let next = AtomicU64::new(0);
     let parts: Vec<_> = thread::scope(|scope| {
@@ -209,7 +209,7 @@ fn play_many(
                         }
                         let layout = Layout::random(&mut Rng::stream(seed, 2 * i));
                         let mut rng = Rng::stream(seed, 2 * i + 1);
-                        let out = learn.then_some(&mut decisions);
+                        let out = learn.map(|lambda| (&mut decisions, lambda));
                         let n = play(&e, s, &mut judge, layout, &mut rng, out);
                         lengths.push((i, n));
                     }
@@ -370,7 +370,7 @@ fn fresh(rng: &mut Rng, sharpness: f32) -> Net {
 fn measure(net: &Arc<Net>, s: Search, games: u64, seed: u64, threads: usize) {
     let run = |own: Option<Arc<Net>>| {
         let e = || engine(own.clone());
-        play_many(&e, net, s, games, seed, threads, false).0
+        play_many(&e, net, s, games, seed, threads, None).0
     };
     let (a, b) = (run(Some(net.clone())), run(None));
     let by = |f: fn(&Played) -> f64| {
@@ -399,6 +399,7 @@ fn train(o: &Opts) {
     );
     let (lr0, lr1): (f32, f32) = (o.get("lr", 1e-3), o.get("lr-end", 1e-4));
     let (beta0, beta1): (f32, f32) = (o.get("entropy", 0.003), o.get("entropy-end", 0.0));
+    let lambda: f32 = o.get("lambda", 0.9);
     let minutes: f64 = o.get("minutes", 10.0);
     let seed: u64 = o.get("seed", 1);
     let every: u32 = o.get("eval-every", 25);
@@ -438,7 +439,7 @@ fn train(o: &Opts) {
             games,
             seed.wrapping_mul(1_000_003) + it as u64,
             threads,
-            true,
+            Some(lambda),
         );
         let t1 = t0.elapsed();
         let var = decisions
@@ -564,7 +565,7 @@ mod tests {
             2,
             3,
             1,
-            true,
+            Some(0.9),
         );
         let batch: Vec<u32> = (0..d.len() as u32).collect();
         let batch: Vec<u32> = batch

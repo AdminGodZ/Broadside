@@ -8,6 +8,7 @@ use broadside_core::bitboard::CELLS;
 
 /// Adds the gradient of a convolution to `g` and to its inputs' gradients.
 /// `d` is the loss by the layer's output before the residual was added.
+#[allow(clippy::too_many_arguments)]
 fn conv_back<const N: usize>(
     w: &[f32],
     b: Block,
