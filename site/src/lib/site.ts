@@ -11,11 +11,21 @@ export const VERSION = version;
 export const REPO = "https://github.com/AdminGodZ/Broadside";
 export const RELEASES = `${REPO}/releases`;
 
-/** Earlier releases the download section still offers, newest first. When releasing, add the
- * version that is being replaced. */
-const EARLIER = ["0.2.0", "0.1.0"];
-/** Every version on offer, the current one first. */
-export const VERSIONS = [VERSION, ...EARLIER.filter((v) => v !== VERSION)];
+/** The day each release came out, newest first. The download section offers all of them. When
+ * releasing, add the new version. */
+const RELEASED: Record<string, string> = {
+  "0.3.0": "2026-12-13",
+  "0.2.0": "2026-11-29",
+  "0.1.0": "2026-11-20",
+};
+if (!RELEASED[VERSION]) throw new Error(`no release date for ${VERSION} in src/lib/site.ts`);
+const written = new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeZone: "UTC" });
+/** Every version on offer, the current one first, with its release day for machines and people. */
+export const VERSIONS = [VERSION, ...Object.keys(RELEASED).filter((v) => v !== VERSION)].map((version) => ({
+  version,
+  day: RELEASED[version],
+  released: written.format(new Date(RELEASED[version])),
+}));
 
 /** Publishing a release and promoting the site are separate steps. Keep every
  * download pinned to the version shown, even between those steps. */

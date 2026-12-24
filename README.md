@@ -492,8 +492,8 @@ The core has no dependencies.
 Merging into `main` runs CI. Vercel previews remain available on other branches.
 Production moves only when a release build is explicitly promoted.
 
-1. Update the workspace version in `Cargo.toml` and refresh `Cargo.lock`. Add the previous
-   version to `EARLIER` in `site/src/lib/site.ts`. Put any release highlights in
+1. Update the workspace version in `Cargo.toml` and refresh `Cargo.lock`. Add the version
+   and its release day to `RELEASED` in `site/src/lib/site.ts`. Put any release highlights in
    `.github/release-notes/vX.Y.Z.md`. Merge the tested release PR into `main`.
 2. Tag the reviewed merge commit and push just that tag. For example, use
    `git tag -a v0.3.0 <merge-sha> -m "Broadside v0.3.0"` and `git push origin v0.3.0`.
