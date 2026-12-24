@@ -23,6 +23,8 @@ Commands:
              --dump FILE  also write every game (layout, shots) as CSV
   compare  Shooters on the same layouts: compare A [A2 ...] B [--placer P]
              every shooter is measured against the last one
+             --fair  random fleets only: take the luck out of every score, for
+                     the same averages from far fewer games
   duel     Head-to-head win rate: duel A B [--placer-a P] [--placer-b P]
              --match N  play matches of N games in which both sides may learn
              --dump FILE  also write both sides' shots-to-win histograms as CSV
@@ -33,10 +35,11 @@ Commands:
   count    Count every legal fleet layout (multithreaded brute force)
 
 Common options: --games N (1000)  --seed S (random)  --threads T (all cores)
+                --net FILE  weights for the hunting network, as `broadside-train` writes them
 ";
 
 /// Flags that take no value.
-const SWITCHES: &[&str] = &["heat", "version"];
+const SWITCHES: &[&str] = &["heat", "version", "fair"];
 
 struct Opts {
     pos: Vec<String>,
@@ -179,6 +182,10 @@ fn cmd_sim(o: &Opts) -> Result<(), String> {
     Ok(())
 }
 
+/// Positions with at most this many placements left are judged exactly when
+/// the luck is taken out of a score.
+const JUDGED: usize = 3000;
+
 /// Two shooters against the same layouts, game by game. The difference per
 /// game varies far less than either shooter's score, so small gains show up
 /// in a fraction of the games an unpaired comparison needs.
@@ -196,22 +203,38 @@ fn cmd_compare(o: &Opts) -> Result<(), String> {
     let match_len = o.get("match", 1u64)?;
     let seed = o.get("seed", random_seed())?;
     let threads = o.threads()?;
+    let fair = o.flags.contains_key("fair");
+    if fair && (pl != "uniform" || match_len > 1) {
+        return Err("--fair needs random fleets and single games".into());
+    }
+    let net = ai::net::standard();
+    if fair && net.is_none() {
+        return Err("--fair needs a network to judge positions with".into());
+    }
     let run = |name: &str| {
         let start = Instant::now();
-        let played = sim::games(
-            &|| ai::shooter(name).unwrap(),
-            &|| ai::placer(&pl).unwrap(),
-            games,
-            match_len,
-            seed,
-            threads,
-            &progress(games),
-        );
+        let shooter = || ai::shooter(name).unwrap();
+        let progress = progress(games);
+        let played = if fair {
+            let judge = || ai::luck::Judge::new(net.clone().unwrap(), JUDGED);
+            sim::fair_games(&shooter, &judge, games, seed, threads, &progress)
+        } else {
+            let placer = || ai::placer(&pl).unwrap();
+            sim::games(
+                &shooter, &placer, games, match_len, seed, threads, &progress,
+            )
+        };
         let mut stats = Stats::default();
         for g in &played {
             stats.add(g.shots);
         }
         print_stats(&format!("{name} vs {pl}"), &stats);
+        if fair {
+            let n = played.len() as f64;
+            let mean = played.iter().map(|g| g.fair).sum::<f64>() / n;
+            let var = played.iter().map(|g| (g.fair - mean).powi(2)).sum::<f64>() / (n - 1.0);
+            println!("  less luck: mean {mean:.4} ± {:.4}", (var / n).sqrt());
+        }
         println!("  {:.2?}/game", start.elapsed() / games.max(1) as u32);
         played
     };
@@ -220,11 +243,7 @@ fn cmd_compare(o: &Opts) -> Result<(), String> {
     let gb = run(b);
     for a in others {
         let ga = run(a);
-        let d: Vec<f64> = ga
-            .iter()
-            .zip(&gb)
-            .map(|(x, y)| y.shots as f64 - x.shots as f64)
-            .collect();
+        let d: Vec<f64> = ga.iter().zip(&gb).map(|(x, y)| y.fair - x.fair).collect();
         let mean = d.iter().sum::<f64>() / d.len() as f64;
         // Games of one match depend on each other once players learn, so
         // matches are the unit for the error bar (as in `duel`).
@@ -598,6 +617,11 @@ fn run() -> Result<(), String> {
     if o.flags.contains_key("version") {
         println!("broadside {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
+    }
+    if let Some(path) = o.flags.get("net") {
+        let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        let net = ai::net::Net::from_bytes(&bytes).ok_or(format!("{path}: not a network"))?;
+        ai::net::install(net);
     }
     match o.pos.first().map(String::as_str) {
         Some("play") => ui::play(

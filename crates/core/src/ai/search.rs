@@ -615,13 +615,27 @@ impl<'a> Tree<'a> {
     fn greedy_cell(&self, x: &[u32], hits: u128, s: &Summary, occ: &[f64; CELLS]) -> usize {
         let cover = self.cover(x, hits).unwrap_or(0);
         let bonus = self.cfg.cover * s.weight;
+        // `cover` is there only while hunting for the Destroyer among others.
+        let short = (self.cfg.tree_focus > 0.0 && cover != 0).then(|| {
+            let mut n = [0.0; CELLS];
+            for &i in x {
+                let (c, vertical) = self.small[i as usize];
+                let next = c as usize + if vertical { crate::bitboard::SIZE } else { 1 };
+                n[c as usize] += self.weight[i as usize];
+                n[next] += self.weight[i as usize];
+            }
+            n
+        });
         let mut best = (f64::NEG_INFINITY, 0);
         for c in Bits(s.or) {
-            let score = if cover >> c & 1 != 0 {
+            let mut score = if cover >> c & 1 != 0 {
                 occ[c] + bonus
             } else {
                 occ[c]
             };
+            if let Some(n) = &short {
+                score += self.cfg.tree_focus * n[c];
+            }
             if score > best.0 {
                 best = (score, c);
             }
@@ -714,10 +728,7 @@ impl<'a> Tree<'a> {
         occ: &[f64; CELLS],
     ) -> usize {
         let mut best = (f64::INFINITY, 0);
-        for c in ranked(occ, s.or)
-            .into_iter()
-            .take(self.cfg.candidates.max(1))
-        {
+        for c in ranked(occ, s.or).into_iter().take(self.cfg.deep_candidates) {
             let cuts = self.split(c, hits, x, y);
             let mut v = 0.0;
             for o in 0..OUTCOMES {

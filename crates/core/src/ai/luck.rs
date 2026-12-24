@@ -94,27 +94,15 @@ impl Judge {
             let total: f64 = by.iter().map(|o| o.0).sum();
             return by[came].1 - by.iter().map(|o| o.0 * o.1).sum::<f64>() / total;
         }
-        if p.cells[cell] == 0 {
-            return 0.0;
-        }
-        // The miss comes last: its posterior follows from the others'.
-        let outcomes = k.occupied_outcomes(cell).into_iter().chain([Outcome::Miss]);
-        let outcomes: Vec<(Outcome, Knowledge, u64)> = outcomes
-            .filter_map(|o| {
-                let mut after = *k;
-                after.record(cell, o);
-                let layouts = Posterior::cached(&after, 1).layouts;
-                (layouts > 0).then_some((o, after, layouts))
-            })
-            .collect();
-        if outcomes.len() == 1 {
+        let branches = p.branches(k, cell);
+        if branches.len() == 1 {
             return 0.0;
         }
         let (mut mean, mut came) = (0.0, 0.0);
-        for (o, after, layouts) in outcomes {
+        for (o, after, chance) in branches {
             let seen = self.look(&after);
             let v = seen.as_ref().map_or(0.0, |x| x.1);
-            mean += layouts as f64 / p.layouts as f64 * v;
+            mean += chance * v;
             if o == outcome {
                 came = v;
                 self.came = seen.map(|(x, _)| (after, x, std::mem::take(&mut self.acts)));

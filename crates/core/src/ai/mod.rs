@@ -210,7 +210,7 @@ impl Placer for ContraryPlacer {
 
 pub const SHOOTERS: &[&str] = &[
     "broadside",
-    "broadside:KEY=N,... (exact, cands, solve, nodes, deep, afloat, samples, last, race, spread, cover, hunt, formations, replay; apart, corners, weight, repeats, hide)",
+    "broadside:KEY=N,... (exact, cands, solve, nodes, deep, deepcands, treefocus, afloat, samples, last, race, spread, cover, hunt, net, look, formations, replay; apart, corners, weight, repeats, hide)",
     "greedy",
     "density",
     "NAME@tiltA (expects tiltA placement)",
@@ -259,6 +259,13 @@ fn engine(name: &str) -> Option<engine::Broadside> {
             "replay" => s.replay = v != 0,
             "formations" => s.formations = v != 0,
             "hunt" => s.hunt = v != 0,
+            // 0: the hand-made rules alone before the search.
+            "net" => {
+                if v == 0 {
+                    e.net = None
+                }
+            }
+            "look" => s.look = v,
             // The cover rule's bonus, in points of a hit's chance.
             "cover" => s.cover = v as f64 / 100.0,
             "corners" => corners = Some(v as f64 / 100.0),
@@ -273,6 +280,9 @@ fn engine(name: &str) -> Option<engine::Broadside> {
             "solve" => s.solve_worlds = v,
             "nodes" => s.solve_nodes = v as u64,
             "deep" => s.deep_worlds = v,
+            "deepcands" => s.deep_candidates = v.max(1),
+            // In hundredths of a hit.
+            "treefocus" => s.tree_focus = v as f64 / 100.0,
             "afloat" => s.max_afloat = v,
             "samples" => s.samples = v,
             "last" => s.last_nodes = v as u64,

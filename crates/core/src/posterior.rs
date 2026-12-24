@@ -20,7 +20,7 @@
 
 use crate::bitboard::{Bits, CELLS, NOT_COL0, NOT_COL9, SIZE, grow8, neighbours4};
 use crate::fleet::{LENGTHS, SEGMENTS, SHIPS, SLOTS, Ship, THROUGH, starts};
-use crate::game::Knowledge;
+use crate::game::{Knowledge, Outcome};
 use crate::symmetry::{self, CELL_MAP, SLOT_MAP};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -248,6 +248,24 @@ impl Posterior {
             }
         }
         None
+    }
+
+    /// What a shot at `cell` can lead to: every outcome that fits some
+    /// layout, the position after it, and its share of the layouts. `self`
+    /// must be the posterior of `k`.
+    pub fn branches(&self, k: &Knowledge, cell: usize) -> Vec<(Outcome, Knowledge, f64)> {
+        let mut out = Vec::with_capacity(4);
+        // The miss comes last: its posterior follows from the others'.
+        let hits = (self.cells[cell] > 0).then(|| k.occupied_outcomes(cell));
+        for o in hits.into_iter().flatten().chain([Outcome::Miss]) {
+            let mut after = *k;
+            after.record(cell, o);
+            let layouts = Self::cached(&after, 1).layouts;
+            if layouts > 0 {
+                out.push((o, after, layouts as f64 / self.layouts as f64));
+            }
+        }
+        out
     }
 
     /// Layouts of an empty board that keep `gap` between their ships.

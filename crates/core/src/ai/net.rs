@@ -16,6 +16,7 @@ use crate::bitboard::{Bits, CELLS, SIZE};
 use crate::fleet::{LENGTHS, SEGMENTS, SHIPS, SLOTS};
 use crate::game::Knowledge;
 use crate::symmetry::{CELL_MAP, SLOT_MAP};
+use std::sync::{Arc, OnceLock};
 
 /// Inputs per cell and per position, and channels per hidden layer.
 pub const SPATIAL: usize = 19;
@@ -134,6 +135,19 @@ pub struct Net {
     pub w: Vec<f32>,
 }
 
+static STANDARD: OnceLock<Arc<Net>> = OnceLock::new();
+
+/// The network engines use unless told otherwise.
+pub fn standard() -> Option<Arc<Net>> {
+    STANDARD.get().cloned()
+}
+
+/// Makes `net` the standard network, to try out new weights. Only before the
+/// first engine is made; `false` if that is too late.
+pub fn install(net: Net) -> bool {
+    STANDARD.set(Arc::new(net)).is_ok()
+}
+
 /// One convolution: `out = relu(conv(input) + side * global + bias)`, plus
 /// the input itself where the shapes agree.
 fn conv<const N: usize>(
@@ -186,6 +200,13 @@ impl Net {
         Self {
             w: vec![0.0; PARAMS],
         }
+    }
+
+    /// Weights as little-endian 32-bit floats, as the trainer writes them.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let (words, rest) = bytes.as_chunks::<4>();
+        let w: Vec<f32> = words.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        (rest.is_empty() && w.len() == PARAMS).then_some(Self { w })
     }
 
     pub fn forward(&self, x: &Input, a: &mut Acts) {
