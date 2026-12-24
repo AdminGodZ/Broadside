@@ -1,0 +1,12 @@
+[package]
+name = "broadside-train"
+description = "Trains Broadside's hunting network by playing"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+broadside-core = { path = "../core" }

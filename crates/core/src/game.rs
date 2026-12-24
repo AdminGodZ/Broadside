@@ -1,7 +1,7 @@
 //! Rules: fleet layouts, shot resolution, and what a shooter knows.
 
 use crate::bitboard::{Bitboard, CELLS};
-use crate::fleet::{FLEET, LENGTHS, SEGMENTS, SHIPS, SLOTS, Ship};
+use crate::fleet::{FLEET, LENGTHS, SEGMENTS, SHIPS, SLOTS, Ship, THROUGH};
 use crate::rng::Rng;
 
 /// Result of a shot, as announced by the defender.
@@ -186,6 +186,22 @@ impl Knowledge {
         (0..SHIPS)
             .filter(|&i| self.sunk[i].is_none())
             .fold(0, |m, i| m | 1 << i)
+    }
+
+    /// Outcomes other than a miss that a shot at `cell` could have.
+    pub fn occupied_outcomes(&self, cell: usize) -> Vec<Outcome> {
+        let mut out = vec![Outcome::Hit];
+        for s in (0..SHIPS).filter(|&s| self.sunk[s].is_none()) {
+            let len = LENGTHS[s];
+            let t = THROUGH[len][cell];
+            let can_finish = t.slots[..t.n as usize]
+                .iter()
+                .any(|&slot| SEGMENTS[len][slot as usize] & !(self.hits.0 | 1 << cell) == 0);
+            if can_finish {
+                out.push(Outcome::Sunk(Ship::from_index(s)));
+            }
+        }
+        out
     }
 
     pub fn won(&self) -> bool {

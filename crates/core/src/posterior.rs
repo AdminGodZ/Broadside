@@ -22,6 +22,7 @@ use crate::bitboard::{Bits, CELLS, NOT_COL0, NOT_COL9, SIZE, grow8, neighbours4}
 use crate::fleet::{LENGTHS, SEGMENTS, SHIPS, SLOTS, Ship, THROUGH, starts};
 use crate::game::Knowledge;
 use crate::symmetry::{self, CELL_MAP, SLOT_MAP};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -48,6 +49,48 @@ type Cache = Mutex<HashMap<(Knowledge, Spacing), Arc<Posterior>>>;
 fn cache() -> &'static Cache {
     static CACHE: OnceLock<Cache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The positions this thread looked at last, whatever their size.
+#[derive(Default)]
+struct Recent {
+    kept: Vec<(Knowledge, Spacing, Posterior)>,
+    next: usize,
+}
+
+/// Enough for a position under every spacing and those one shot later.
+const RECENT_KEPT: usize = 6;
+
+thread_local! {
+    static RECENT: RefCell<Recent> = const { RefCell::new(Recent { kept: Vec::new(), next: 0 }) };
+}
+
+impl Recent {
+    fn get(&self, k: &Knowledge, gap: Spacing) -> Option<&Posterior> {
+        let found = self.kept.iter().find(|e| e.1 == gap && e.0 == *k);
+        found.map(|e| &e.2)
+    }
+
+    /// A position that differs from `k` only by one of its misses: the cell
+    /// of that miss, and the position's posterior.
+    fn before_miss(&self, k: &Knowledge, gap: Spacing) -> Option<(usize, Posterior)> {
+        self.kept.iter().find_map(|(b, g, p)| {
+            let new = k.misses.0 & !b.misses.0;
+            let same = *g == gap && b.hits == k.hits && b.sunk == k.sunk;
+            (same && new.is_power_of_two() && b.misses.0 & !k.misses.0 == 0)
+                .then(|| (new.trailing_zeros() as usize, p.clone()))
+        })
+    }
+
+    /// Replaces the oldest once full.
+    fn put(&mut self, k: &Knowledge, gap: Spacing, p: Posterior) {
+        if self.kept.len() < RECENT_KEPT {
+            self.kept.push((*k, gap, p));
+        } else {
+            self.kept[self.next] = (*k, gap, p);
+            self.next = (self.next + 1) % RECENT_KEPT;
+        }
+    }
 }
 
 /// How far apart the ships of a layout must lie for it to count.
@@ -119,60 +162,65 @@ impl Posterior {
 
     /// `compute_spaced` through the cache.
     pub fn cached_spaced(k: &Knowledge, gap: Spacing, threads: usize) -> Self {
-        // Heat and shot selection visit the same position back to back in
-        // the browser, even when too late or too small for the shared cache.
-        #[cfg(target_arch = "wasm32")]
-        {
-            use std::cell::RefCell;
-            type Recent = [Option<(Knowledge, Posterior)>; 3];
-            thread_local! {
-                static LAST: RefCell<Recent> = const { RefCell::new([None, None, None]) };
-            }
-            LAST.with_borrow_mut(|last| {
-                let entry = &mut last[gap as usize];
-                if let Some((prev, p)) = entry
-                    && prev == k
-                {
-                    return p.clone();
-                }
-                let p = Self::lookup(k, gap, threads);
-                *entry = Some((*k, p.clone()));
-                p
-            })
+        // Heat, shot selection and judging visit the same position back to
+        // back, even when it is too late or too small for the shared cache.
+        if let Some(p) = RECENT.with_borrow(|recent| recent.get(k, gap).cloned()) {
+            return p;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        Self::lookup(k, gap, threads)
+        let p = Self::lookup(k, gap, threads);
+        RECENT.with_borrow_mut(|recent| recent.put(k, gap, p.clone()));
+        p
+    }
+
+    /// The layouts that fit a miss are those that fit the position before it,
+    /// less those that would have made the shot a hit or a sinking. A ship
+    /// through a given cell leaves far fewer to count.
+    fn after_recent(k: &Knowledge, gap: Spacing, threads: usize) -> Option<Self> {
+        let (cell, mut p) = RECENT.with_borrow(|recent| recent.before_miss(k, gap))?;
+        let mut before = *k;
+        before.misses.0 &= !(1 << cell);
+        for o in before.occupied_outcomes(cell) {
+            if p.cells[cell] == 0 {
+                break;
+            }
+            let mut hit = before;
+            hit.record(cell, o);
+            let known = RECENT.with_borrow(|recent| recent.get(&hit, gap).cloned());
+            p = p.minus(&known.unwrap_or_else(|| Self::compute_spaced(&hit, gap, threads)));
+        }
+        debug_assert_eq!(p.cells[cell], 0);
+        Some(p)
     }
 
     fn lookup(k: &Knowledge, gap: Spacing, threads: usize) -> Self {
+        let count = || {
+            Self::after_recent(k, gap, threads)
+                .unwrap_or_else(|| Self::compute_spaced(k, gap, threads))
+        };
         if k.shots_fired() > CACHE_MAX_SHOTS {
-            return Self::compute_spaced(k, gap, threads);
+            return count();
         }
         let (canon, t) = symmetry::canonical(k);
-        let hit = cache().lock().unwrap().get(&(canon, gap)).cloned();
-        let p = match hit {
-            Some(p) => p,
-            None => {
-                let p = Arc::new(if canon == Knowledge::new() {
-                    opening::expand(gap)
-                } else {
-                    Self::after_miss(&canon, gap, threads)
-                        .unwrap_or_else(|| Self::compute_spaced(&canon, gap, threads))
-                });
-                // Spaced counts are smaller for the same work: scale the
-                // bar by how many layouts the spacing leaves in all.
-                let bar = (CACHE_MIN_LAYOUTS as u128 * Self::total(gap) as u128
-                    / Self::total(Spacing::Free) as u128) as u64;
-                if p.layouts >= bar {
-                    let mut c = cache().lock().unwrap();
-                    if c.len() < CACHE_CAPACITY {
-                        c.insert((canon, gap), p.clone());
-                    }
-                }
-                p
-            }
+        if let Some(p) = cache().lock().unwrap().get(&(canon, gap)).cloned() {
+            return p.untransform(t);
+        }
+        let p = if canon == Knowledge::new() {
+            opening::expand(gap)
+        } else {
+            Self::after_miss(&canon, gap, threads).map_or_else(count, |p| p.untransform(t))
         };
-        p.untransform(t)
+        // Spaced counts are smaller for the same work: scale the bar by how
+        // many layouts the spacing leaves in all.
+        let bar = (CACHE_MIN_LAYOUTS as u128 * Self::total(gap) as u128
+            / Self::total(Spacing::Free) as u128) as u64;
+        if p.layouts >= bar {
+            let image = Arc::new(p.transform(t));
+            let mut c = cache().lock().unwrap();
+            if c.len() < CACHE_CAPACITY {
+                c.insert((canon, gap), image);
+            }
+        }
+        p
     }
 
     /// A miss rules out just the layouts that would have given a hit.
@@ -226,6 +274,24 @@ impl Posterior {
                 if SEGMENTS[len][slot] != 0 {
                     out.ships[ship][slot] = self.ships[ship][SLOT_MAP[t][len][slot] as usize];
                 }
+            }
+        }
+        out
+    }
+
+    /// The posterior of the image under transform `t`.
+    fn transform(&self, t: usize) -> Self {
+        let mut out = Posterior {
+            layouts: self.layouts,
+            ships: Box::new([[0; SLOTS]; SHIPS]),
+            cells: [0; CELLS],
+        };
+        for (c, &img) in CELL_MAP[t].iter().enumerate() {
+            out.cells[img as usize] = self.cells[c];
+        }
+        for (ship, &len) in LENGTHS.iter().enumerate() {
+            for slot in (0..SLOTS).filter(|&i| SEGMENTS[len][i] != 0) {
+                out.ships[ship][SLOT_MAP[t][len][slot] as usize] = self.ships[ship][slot];
             }
         }
         out

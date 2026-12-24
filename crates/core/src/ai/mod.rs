@@ -7,6 +7,8 @@ mod formation;
 pub mod habits;
 pub mod hiding;
 pub mod last;
+pub mod luck;
+pub mod net;
 pub mod placement;
 pub mod repeats;
 pub mod search;

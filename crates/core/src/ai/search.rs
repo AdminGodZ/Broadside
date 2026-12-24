@@ -109,7 +109,7 @@ pub(crate) fn build(
 }
 
 /// Outcomes of a shot: miss, hit, or sinking one of the ships.
-const OUTCOMES: usize = 2 + SHIPS;
+pub const OUTCOMES: usize = 2 + SHIPS;
 
 #[inline]
 fn outcome(w: &World, x: usize, hits: u128) -> usize {
@@ -366,6 +366,34 @@ impl<'a> Tree<'a> {
             }
         }
         best.1
+    }
+
+    /// Expected shots to finish with `hits` standing when every line is
+    /// played on greedily.
+    pub fn expected(&mut self, hits: u128) -> f64 {
+        let n = self.worlds.len();
+        let mut x: Vec<u32> = (0..n as u32).collect();
+        let (mut y, total) = (vec![0u32; n], self.weight.iter().sum::<f64>());
+        self.value(&mut x, &mut y, &mut [], hits, false, None) / total
+    }
+
+    /// For each outcome of a shot at `x`: the weight of the worlds that give
+    /// it, and the shots they then take on average, played on greedily.
+    pub fn outcomes(&mut self, x: usize, hits: u128) -> [(f64, f64); OUTCOMES] {
+        let n = self.worlds.len();
+        let root: Vec<u32> = (0..n as u32).collect();
+        let (mut y, mut z) = (vec![0u32; n], vec![0u32; n]);
+        let cuts = self.split(x, hits, &root, &mut y);
+        std::array::from_fn(|o| {
+            let r = cuts[o]..cuts[o + 1];
+            if r.is_empty() {
+                return (0.0, 0.0);
+            }
+            let weight = y[r.clone()].iter().map(|&i| self.weight[i as usize]).sum();
+            let h = advance(o, x, hits);
+            let total = self.value(&mut y[r.clone()], &mut z[r], &mut [], h, false, None);
+            (weight, total / weight)
+        })
     }
 
     /// The shot to fire when finishing in `t` more shots (this one

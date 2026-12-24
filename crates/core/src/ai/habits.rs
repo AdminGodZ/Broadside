@@ -188,6 +188,11 @@ impl Mix {
         }
     }
 
+    /// The layouts of one kind.
+    pub fn posterior(&self, kind: usize) -> Posterior {
+        Self::kind(&self.nested, kind)
+    }
+
     // Only the counts are needed for mixing. Avoid constructing a full
     // per-slot posterior for each kind on every shot.
     fn counts(&self) -> [u64; KINDS] {
