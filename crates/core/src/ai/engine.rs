@@ -342,6 +342,23 @@ impl Broadside {
         slots
     }
 
+    /// A quick likeness of this engine: it adds up the ships' chances as if
+    /// they could overlap, with everything learned about where they lie.
+    pub(super) fn sketch(&self) -> super::baseline::Density {
+        let k = Knowledge::new();
+        let slots = self.slots(&k, &Posterior::cached(&k, 1));
+        super::baseline::Density {
+            prior: self.prior.clone(),
+            weight: slots.map(|w| {
+                let mut out = Box::new(*w);
+                for x in out.iter_mut().flatten() {
+                    *x = x.exp();
+                }
+                out
+            }),
+        }
+    }
+
     /// The belief about the opponent's spacing now; `None` while it is what
     /// the rules alone say.
     pub fn spacing(&self) -> Option<[f64; KINDS]> {

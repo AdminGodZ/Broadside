@@ -293,6 +293,10 @@ pub(crate) fn hunt_times(layout: &Layout, shots: &[usize]) -> [f64; CELLS] {
 /// It learns only from shots actually fired: a game ends when either fleet
 /// is sunk, so the opponent's trace usually stops short of sinking ours.
 pub struct AdaptivePlacer {
+    /// Fleets tried out before each game against models of the opponent
+    /// (see `rival`); with 0 the rules below decide alone.
+    pub trials: usize,
+    rivals: super::rival::Rivals,
     /// Use a longer ship to shelter the Destroyer while that works.
     pub guard: bool,
     defence: super::formation::Defence,
@@ -340,6 +344,8 @@ impl Default for AdaptivePlacer {
 impl AdaptivePlacer {
     pub fn new() -> Self {
         Self {
+            trials: 150,
+            rivals: Default::default(),
             guard: true,
             defence: Default::default(),
             equilibrium: MixedPlacer::equilibrium(),
@@ -468,6 +474,25 @@ impl Placer for AdaptivePlacer {
     }
 
     fn place(&mut self, rng: &mut Rng) -> Layout {
+        if self.trials > 0 {
+            let mut hidden = Vec::new();
+            if self.games > 0.0 {
+                hidden = self.draws(&self.record(), rng);
+                hidden.truncate(self.trials);
+            }
+            let (trials, keep) = (self.trials, self.among());
+            let equilibrium = &mut self.equilibrium;
+            let best = self
+                .rivals
+                .hardest(trials, keep, rng, |i, rng| match i % 5 {
+                    0 => super::formation::guarded(rng, false),
+                    1 => super::formation::interior(rng),
+                    2 => Layout::random(rng),
+                    3 if i / 5 < hidden.len() => hidden[i / 5].2,
+                    _ => equilibrium.place(rng),
+                });
+            return best[rng.below(best.len() as u64) as usize];
+        }
         if self.guard
             && let Some(fleet) = self.defence.place(rng, self.games == 0.0)
         {
@@ -480,10 +505,12 @@ impl Placer for AdaptivePlacer {
     }
 
     fn learn(&mut self, layout: &Layout, opponent_shots: &[usize]) {
-        if self.guard {
+        if self.trials > 0 {
+            self.rivals.observe(layout, opponent_shots);
+        } else if self.guard {
             self.defence.observe(layout, opponent_shots);
         }
-        if self.games > 0.0 {
+        if self.games > 0.0 && self.trials == 0 {
             self.judge_game(layout, opponent_shots);
         }
         for (l, t) in self.late.iter_mut().zip(hunt_times(layout, opponent_shots)) {

@@ -11,6 +11,7 @@ pub mod luck;
 pub mod net;
 pub mod placement;
 pub mod repeats;
+pub mod rival;
 pub mod search;
 mod tilts;
 
@@ -220,7 +221,7 @@ pub const SHOOTERS: &[&str] = &[
 ];
 pub const PLACERS: &[&str] = &[
     "broadside",
-    "broadside:KEY=N,... (fade, top, judge, recall, guard)",
+    "broadside:KEY=N,... (trials, fade, top, judge, recall, guard)",
     "lateness (the adaptive placer before it hid ship by ship)",
     "equilibrium",
     "uniform",
@@ -319,7 +320,10 @@ pub fn shooter(name: &str) -> Option<Box<dyn Shooter>> {
     if let Some((base, a)) = name.split_once("@tilt") {
         let prior = Some(placement::fitted(alpha(a)?));
         return Some(match base {
-            "density" => Box::new(baseline::Density { prior }),
+            "density" => Box::new(baseline::Density {
+                prior,
+                weight: None,
+            }),
             _ => Box::new(engine::Broadside {
                 prior,
                 learner: None,
@@ -372,6 +376,8 @@ pub fn placer(name: &str) -> Option<Box<dyn Placer>> {
                 let v: u64 = v.parse().ok()?;
                 match key {
                     "guard" => p.guard = v != 0,
+                    // Fleets tried against models of the opponent (0 = none).
+                    "trials" => p.trials = v as usize,
                     "fade" => p.fade = v as f64 / 100.0,
                     "top" => p.top = v,
                     // Lead (thousandths of the board) at which hiding is
