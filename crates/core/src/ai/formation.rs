@@ -339,6 +339,21 @@ mod tests {
     }
 
     #[test]
+    fn scattered_ships_keep_off_a_colour() {
+        let mut rng = Rng::new(736);
+        for avoid in [0, 1] {
+            let found: Vec<Layout> = (0..40).filter_map(|_| scattered(&mut rng, avoid)).collect();
+            assert!(found.len() > 30, "{}", found.len());
+            for l in found {
+                assert!(l.contact() < 2);
+                // 17 cells, three ships of odd length: 7 is the fewest.
+                let on = l.occupied().iter().filter(|&c| colour(c) == avoid).count();
+                assert_eq!(on, 7);
+            }
+        }
+    }
+
+    #[test]
     fn short_games_are_censored_and_only_the_tried_formation_is_judged() {
         let mut rng = Rng::new(109);
         let layout = guarded(&mut rng, true);

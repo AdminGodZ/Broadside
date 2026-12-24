@@ -394,6 +394,7 @@ pub fn unturn(scores: &[f32; CELLS], t: usize) -> [f64; CELLS] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::Shooter;
     use crate::ai::engine::Broadside;
     use crate::game::{Board, Layout};
     use crate::rng::Rng;
@@ -453,6 +454,26 @@ mod tests {
             assert!((a - b).abs() <= a.abs() / 2048.0 + 1e-7, "{a} {b}");
         }
         assert!(Net::from_bytes(&net.packed()[2..]).is_none());
+    }
+
+    /// Seen from all eight sides, a turned board gets the turned shot.
+    #[test]
+    fn all_views_together_do_not_care_how_the_board_lies() {
+        let mut rng = Rng::new(34);
+        let mut e = Broadside::new();
+        e.search.exact_limit = 0;
+        e.search.views = TRANSFORMS;
+        let mut same = 0;
+        for _ in 0..10 {
+            let k = position(&mut rng, 20);
+            let c = e.choose(&k, &mut rng);
+            for (t, map) in CELL_MAP.iter().enumerate() {
+                let turned = e.choose(&map_knowledge(t, &k), &mut rng);
+                same += (turned == map[c] as usize) as u32;
+            }
+        }
+        // Two cells that score alike to the last digit kept are a toss-up.
+        assert!(same >= 76, "{same} of 80");
     }
 
     /// The chances on each cell add up to the cells left to hit.
