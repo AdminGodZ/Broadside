@@ -15,7 +15,7 @@
 use crate::bitboard::{Bits, CELLS, SIZE};
 use crate::fleet::{LENGTHS, SEGMENTS, SHIPS, SLOTS};
 use crate::game::Knowledge;
-use crate::symmetry::{CELL_MAP, SLOT_MAP};
+use crate::symmetry::CELL_MAP;
 use std::sync::{Arc, OnceLock};
 
 /// Inputs per cell and per position, and channels per hidden layer.
@@ -349,13 +349,60 @@ pub fn unturn(scores: &[f32; CELLS], t: usize) -> [f64; CELLS] {
     std::array::from_fn(|c| scores[CELL_MAP[t][c] as usize] as f64)
 }
 
-/// The placement chances of a turned board (tests).
-pub fn turn(q: &Chances, t: usize) -> Chances {
-    let mut out = [[0.0; SLOTS]; SHIPS];
-    for (s, len) in LENGTHS.into_iter().enumerate() {
-        for slot in (0..SLOTS).filter(|&i| SEGMENTS[len][i] != 0) {
-            out[s][SLOT_MAP[t][len][slot] as usize] = q[s][slot];
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::engine::Broadside;
+    use crate::game::{Board, Layout};
+    use crate::rng::Rng;
+    use crate::symmetry::{TRANSFORMS, map_knowledge};
+
+    fn position(rng: &mut Rng, shots: usize) -> Knowledge {
+        let mut board = Board::new(Layout::random(rng));
+        let mut k = Knowledge::new();
+        for _ in 0..shots {
+            let c = rng.pick_bit(k.unknown().0);
+            k.record(c, board.fire(c));
+        }
+        k
+    }
+
+    /// Turning the view is the same as viewing the turned board.
+    #[test]
+    fn turned_views_agree() {
+        let mut rng = Rng::new(31);
+        let e = Broadside::new();
+        for _ in 0..10 {
+            let k = position(&mut rng, 25);
+            for t in 0..TRANSFORMS {
+                let a = e.view(&k, t).unwrap();
+                let b = e.view(&map_knowledge(t, &k), 0).unwrap();
+                for (x, y) in a.cells.iter().flatten().zip(b.cells.iter().flatten()) {
+                    assert!((x - y).abs() < 1e-5, "{x} {y}");
+                }
+                for (x, y) in a.global.iter().zip(&b.global) {
+                    assert!((x - y).abs() < 1e-5, "{x} {y}");
+                }
+                for (x, y) in a.base.iter().zip(&b.base) {
+                    assert!((x - y).abs() < 1e-5, "{x} {y}");
+                }
+            }
         }
     }
-    out
+
+    /// The chances on each cell add up to the cells left to hit.
+    #[test]
+    fn inputs_carry_the_exact_chances() {
+        let mut rng = Rng::new(32);
+        let e = Broadside::new();
+        for _ in 0..10 {
+            let k = position(&mut rng, 30);
+            let x = e.view(&k, 0).unwrap();
+            let p = crate::Posterior::compute(&k);
+            for (c, seen) in x.cells.iter().enumerate() {
+                let expected = if k.unknown().has(c) { p.prob(c) } else { 0.0 };
+                assert!((seen[13] as f64 - expected).abs() < 1e-5);
+            }
+        }
+    }
 }
