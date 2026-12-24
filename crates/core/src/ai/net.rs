@@ -148,6 +148,29 @@ pub fn install(net: Net) -> bool {
     STANDARD.set(Arc::new(net)).is_ok()
 }
 
+/// A 16-bit float (1 sign bit, 5 of exponent, 10 of fraction) as an `f32`.
+fn widen(h: u16) -> f32 {
+    let sign = if h >> 15 == 1 { -1.0 } else { 1.0 };
+    let (e, m) = ((h >> 10 & 31) as i32, (h & 1023) as f32);
+    sign * match e {
+        0 => m * f32::powi(2.0, -24),
+        31 => f32::INFINITY,
+        _ => (1024.0 + m) * f32::powi(2.0, e - 25),
+    }
+}
+
+/// The 16-bit float closest to `x`.
+fn narrow(x: f32) -> u16 {
+    let sign = (x.is_sign_negative() as u16) << 15;
+    let x = x.abs();
+    // The exponent of the 11-bit whole number that stands for `x`.
+    let e = (((x.to_bits() >> 23) as i32) - 127).max(-14) - 10;
+    let m = (x * f32::powi(2.0, -e)).round() as i32;
+    // The fraction may round up into the next exponent; adding carries it.
+    let h = ((e + 24) << 10) + m;
+    sign | h.min(31 << 10) as u16
+}
+
 /// One convolution: `out = relu(conv(input) + side * global + bias)`, plus
 /// the input itself where the shapes agree.
 fn conv<const N: usize>(
@@ -202,11 +225,28 @@ impl Net {
         }
     }
 
-    /// Weights as little-endian 32-bit floats, as the trainer writes them.
+    /// Weights as little-endian floats: of 32 bits, as the trainer writes
+    /// them, or of 16, as they are shipped.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        let (words, rest) = bytes.as_chunks::<4>();
-        let w: Vec<f32> = words.iter().map(|b| f32::from_le_bytes(*b)).collect();
-        (rest.is_empty() && w.len() == PARAMS).then_some(Self { w })
+        let w: Vec<f32> = if bytes.len() == 2 * PARAMS {
+            let halves = bytes.as_chunks::<2>().0;
+            halves
+                .iter()
+                .map(|b| widen(u16::from_le_bytes(*b)))
+                .collect()
+        } else {
+            let words = bytes.as_chunks::<4>().0;
+            words.iter().map(|b| f32::from_le_bytes(*b)).collect()
+        };
+        (w.len() == PARAMS && w.iter().all(|w| w.is_finite())).then_some(Self { w })
+    }
+
+    /// The weights as 16-bit floats.
+    pub fn packed(&self) -> Vec<u8> {
+        self.w
+            .iter()
+            .flat_map(|&w| narrow(w).to_le_bytes())
+            .collect()
     }
 
     pub fn forward(&self, x: &Input, a: &mut Acts) {
@@ -388,6 +428,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn half_precision_keeps_ten_bits() {
+        for h in 0..=u16::MAX {
+            if h >> 10 & 31 != 31 {
+                assert_eq!(narrow(widen(h)), h, "{}", widen(h));
+            }
+        }
+        assert_eq!(widen(0x3C00), 1.0);
+        assert_eq!(widen(0xC500), -5.0);
+        assert_eq!(narrow(2047.9), narrow(2048.0));
+        assert_eq!(widen(narrow(1e9)), f32::INFINITY);
+        let mut rng = Rng::new(33);
+        let w: Vec<f32> = (0..PARAMS)
+            .map(|_| (rng.f64() as f32 - 0.5) * 8.0)
+            .collect();
+        let net = Net { w };
+        let back = Net::from_bytes(&net.packed()).unwrap();
+        for (a, b) in net.w.iter().zip(&back.w) {
+            assert!((a - b).abs() <= a.abs() / 2048.0 + 1e-7, "{a} {b}");
+        }
+        assert!(Net::from_bytes(&net.packed()[2..]).is_none());
     }
 
     /// The chances on each cell add up to the cells left to hit.

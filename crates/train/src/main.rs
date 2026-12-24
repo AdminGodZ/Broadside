@@ -323,14 +323,7 @@ impl Opts {
 
 fn load(path: &str) -> Net {
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let w: Vec<f32> = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|b| f32::from_le_bytes(*b))
-        .collect();
-    assert_eq!(w.len(), PARAMS, "{path}: wrong number of weights");
-    Net { w }
+    Net::from_bytes(&bytes).unwrap_or_else(|| panic!("{path}: not a network"))
 }
 
 fn save(net: &Net, path: &str) {
@@ -537,8 +530,14 @@ fn main() {
                 o.get("threads", all),
             );
         }
+        // Half the size, for `crates/core`: `pack --net n.bin --out hunt.net`.
+        "pack" => {
+            let net = load(&o.get::<String>("net", "net.bin".into()));
+            let out = o.get::<String>("out", "hunt.net".into());
+            std::fs::write(&out, net.packed()).unwrap_or_else(|e| panic!("{out}: {e}"));
+        }
         _ => {
-            eprintln!("usage: broadside-train train|eval [--option value ...]");
+            eprintln!("usage: broadside-train train|eval|pack [--option value ...]");
             std::process::exit(2);
         }
     }
