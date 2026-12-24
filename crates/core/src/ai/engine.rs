@@ -75,9 +75,6 @@ pub struct Search {
     pub deep_worlds: usize,
     /// Likeliest cells tried at each of those positions.
     pub deep_candidates: usize,
-    /// While hunting in the search's lines of play, what a cell of the
-    /// Destroyer counts for beyond a hit.
-    pub tree_focus: f64,
     /// Positions too large to list: search over sampled placements while at
     /// most this many ships are afloat (0 = never).
     pub max_afloat: usize,
@@ -104,9 +101,6 @@ pub struct Search {
     pub formations: bool,
     /// Test for an exact replay of the previous fleet during play.
     pub replay: bool,
-    /// With a network: how many of its favourite shots are compared by the
-    /// positions they lead to (0 or 1 = just take the favourite).
-    pub look: usize,
 }
 
 pub struct Broadside {
@@ -253,7 +247,6 @@ impl Broadside {
                 solve_nodes: 2_000,
                 deep_worlds: 0,
                 deep_candidates: 6,
-                tree_focus: 0.0,
                 max_afloat: 0,
                 samples: 4000,
                 last_nodes: 2_000,
@@ -263,7 +256,6 @@ impl Broadside {
                 hunt: true,
                 formations: true,
                 replay: true,
-                look: 0,
             },
             prior: None,
             learner: Some(Learner::default()),
@@ -692,9 +684,6 @@ impl Broadside {
         if let Some(net) = &self.net {
             let x = hunt.input(k, self.prior.as_deref(), self.turn);
             let scores = net::unturn(&net.scores(&x), self.turn);
-            if s.look > 1 {
-                return self.look_ahead(net, k, &hunt, &scores);
-            }
             return best_random(hunt.pool, &scores, rng);
         }
         let (scores, pool) = (hunt.scores, hunt.pool);
@@ -715,31 +704,6 @@ impl Broadside {
             }
         }
         best_random(pool, &scores, rng)
-    }
-
-    /// The best of the shots the network likes most, each judged by where
-    /// it leads: every outcome by its chance, and the position after it by how
-    /// long the network expects the rest of the game to take.
-    fn look_ahead(&self, net: &Net, k: &Knowledge, hunt: &Hunt, scores: &[f64; CELLS]) -> usize {
-        let mut cands: Vec<usize> = Bits(hunt.pool).collect();
-        super::sort_cells(&mut cands, |&a, &b| scores[b].total_cmp(&scores[a]));
-        cands.truncate(self.search.look);
-        let mut acts = Box::<net::Acts>::default();
-        let mut best = (f64::INFINITY, cands[0]);
-        for &c in &cands {
-            let mut v = 0.0;
-            for (_, after, chance) in hunt.p.branches(k, c) {
-                let Some(x) = self.view(&after, self.turn) else {
-                    continue;
-                };
-                net.forward(&x, &mut acts);
-                v += chance * net.value(&acts).0 as f64;
-            }
-            if v < best.0 {
-                best = (v, c);
-            }
-        }
-        best.1
     }
 
     /// How the next shot is to be found: outright, by search over the
