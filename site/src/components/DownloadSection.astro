@@ -59,11 +59,15 @@ const menuItem = "with-icon flex w-full cursor-pointer rounded py-1.5 pr-3 pl-2.
       {/* Earlier releases stay on offer. Shown by the script below, which also does the choosing. */}
       <details class="versions group relative w-max" id="version-choice" hidden>
         <summary class={menuSummary}>
-          <ChevronRight class={menuArrow} /><span>Version <span id="version-shown">{VERSION}</span></span>
+          <ChevronRight class={menuArrow} /><span
+            >Version <span id="version-shown">{VERSION}</span>, <time id="version-released" datetime={VERSIONS[0].day}
+              >{VERSIONS[0].released}</time
+            ></span
+          >
         </summary>
         <ul class={menuList}>
           {
-            VERSIONS.map((v, i) => (
+            VERSIONS.map(({ version: v, day, released }, i) => (
               <li>
                 <button
                   type="button"
@@ -74,7 +78,8 @@ const menuItem = "with-icon flex w-full cursor-pointer rounded py-1.5 pr-3 pl-2.
                   aria-pressed={i === 0 ? "true" : "false"}
                 >
                   <Check class="icon invisible text-ink-soft group-aria-pressed/version:visible" />
-                  {i === 0 ? `${v}, the newest` : v}
+                  <span>{v}{i === 0 && <span class="max-sm:hidden">, the newest</span>}</span>
+                  <time datetime={day} class="ml-auto pl-5 text-ink-soft">{released}</time>
                 </button>
               </li>
             ))
@@ -127,6 +132,9 @@ const menuItem = "with-icon flex w-full cursor-pointer rounded py-1.5 pr-3 pl-2.
           chosen = option;
           for (const o of options) o.setAttribute("aria-pressed", String(o === option));
           document.getElementById("version-shown").textContent = option.dataset.version;
+          const [day, dayShown] = [option.querySelector("time"), document.getElementById("version-released")];
+          dayShown.textContent = day.textContent;
+          dayShown.dateTime = day.dateTime;
           for (const link of document.querySelectorAll("#download a[data-file]")) {
             link.href = `${option.dataset.files}/${link.dataset.file}`;
           }

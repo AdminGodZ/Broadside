@@ -26,6 +26,13 @@ test("an earlier version can be chosen, for every system", async ({ page }) => {
   const current = await options.first().getAttribute("data-version");
   const earlier = await options.nth(1).getAttribute("data-version");
   expect(earlier).toMatch(/^\d+\.\d+\.\d+$/);
+  // Every version carries the day it came out, the newest first.
+  const days = await options.locator("time").evaluateAll((all) => all.map((t) => (t as HTMLTimeElement).dateTime));
+  expect(days).toHaveLength(await options.count());
+  expect(days).toEqual([...days].sort().reverse());
+  for (const day of days) expect(day).toMatch(/^\d{4}-\d\d-\d\d$/);
+  const [newest, before] = await options.locator("time").allTextContents();
+  expect(before).toMatch(/^\d{1,2} [A-Z][a-z]+ \d{4}$/);
   const files = new RegExp(`/releases/download/v${earlier!.replaceAll(".", "\\.")}/broadside-`);
 
   await menu.locator("summary").click();
@@ -34,7 +41,7 @@ test("an earlier version can be chosen, for every system", async ({ page }) => {
   expect(list!.y).toBeGreaterThanOrEqual(line!.y + line!.height);
   await options.nth(1).click();
   await expect(menu).not.toHaveAttribute("open");
-  await expect(menu.locator("summary")).toHaveText(`Version ${earlier}`);
+  await expect(menu.locator("summary")).toHaveText(`Version ${earlier}, ${before}`);
   await expect(links).toHaveCount(5);
   for (const link of await links.all()) await expect(link).toHaveAttribute("href", files);
   await expect(page.locator("#download-main")).toHaveAttribute("href", new RegExp(`/releases/(download|tag)/v${earlier}`));
@@ -42,7 +49,7 @@ test("an earlier version can be chosen, for every system", async ({ page }) => {
 
   await menu.locator("summary").click();
   await options.nth(0).click();
-  await expect(menu.locator("summary")).toHaveText(`Version ${current}`);
+  await expect(menu.locator("summary")).toHaveText(`Version ${current}, ${newest}`);
   for (const link of await links.all()) {
     const file = await link.getAttribute("data-file");
     await expect(link).toHaveAttribute("href", `https://github.com/AdminGodZ/Broadside/releases/download/v${current}/${file}`);
@@ -54,8 +61,17 @@ for (const path of ["/", "/play"]) {
   test(`${path} fits a phone's width`, async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 740 });
     await page.goto(path);
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    expect(overflow).toBeLessThanOrEqual(0);
+    const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(await overflow()).toBeLessThanOrEqual(0);
+    // The menus lie over the page, but a wide one would still widen it. By keyboard: after a
+    // jump down the page, sections laid out late can move a line away from under a click.
+    for (const menu of await page.locator("#download details").all()) {
+      await menu.locator("summary").press("Enter");
+      await expect(menu.locator("ul")).toBeVisible();
+      expect(await overflow()).toBeLessThanOrEqual(0);
+      await menu.locator("summary").press("Escape");
+      await expect(menu.locator("ul")).toBeHidden();
+    }
   });
 }
 
