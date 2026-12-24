@@ -484,11 +484,13 @@ impl Placer for AdaptivePlacer {
             let equilibrium = &mut self.equilibrium;
             let best = self
                 .rivals
-                .hardest(trials, keep, rng, |i, rng| match i % 5 {
+                .hardest(trials, keep, rng, |i, rng| match i % 6 {
                     0 => super::formation::guarded(rng, false),
                     1 => super::formation::interior(rng),
                     2 => Layout::random(rng),
-                    3 if i / 5 < hidden.len() => hidden[i / 5].2,
+                    3 if i / 6 < hidden.len() => hidden[i / 6].2,
+                    4 => super::formation::scattered(rng, i / 6 % 2)
+                        .unwrap_or_else(|| Layout::random(rng)),
                     _ => equilibrium.place(rng),
                 });
             return best[rng.below(best.len() as u64) as usize];

@@ -211,7 +211,7 @@ impl Placer for ContraryPlacer {
 
 pub const SHOOTERS: &[&str] = &[
     "broadside",
-    "broadside:KEY=N,... (exact, cands, solve, nodes, deep, deepcands, afloat, samples, last, race, spread, cover, hunt, net, formations, replay; apart, corners, weight, repeats, hide)",
+    "broadside:KEY=N,... (exact, cands, solve, nodes, deep, deepcands, afloat, samples, last, race, spread, cover, hunt, net, views, formations, replay; apart, corners, weight, repeats, hide)",
     "greedy",
     "density",
     "NAME@tiltA (expects tiltA placement)",
@@ -266,6 +266,7 @@ fn engine(name: &str) -> Option<engine::Broadside> {
                     e.net = None
                 }
             }
+            "views" => s.views = v,
             // The cover rule's bonus, in points of a hit's chance.
             "cover" => s.cover = v as f64 / 100.0,
             "corners" => corners = Some(v as f64 / 100.0),
@@ -330,8 +331,8 @@ pub fn shooter(name: &str) -> Option<Box<dyn Shooter>> {
     }
     Some(match name {
         "density" => Box::new(baseline::Density::default()),
-        "parity" => Box::new(baseline::HuntTarget { parity: true }),
-        "hunt-target" => Box::new(baseline::HuntTarget { parity: false }),
+        "parity" => Box::new(baseline::HuntTarget::parity()),
+        "hunt-target" => Box::new(baseline::HuntTarget::anywhere()),
         "random" => Box::new(baseline::RandomShooter),
         _ => Box::new(engine(name)?),
     })

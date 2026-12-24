@@ -44,11 +44,29 @@ pub fn guess_sunk_cells(k: &Knowledge) -> u128 {
 
 /// Hunt randomly (optionally on a checkerboard); after a hit, probe its
 /// neighbours, extending lines of two or more hits first.
+#[derive(Clone, Copy)]
 pub struct HuntTarget {
     pub parity: bool,
+    /// Which of the checkerboards that catch every ship: how many cells it
+    /// lies to the left of the one through the corner.
+    pub shift: usize,
 }
 
 impl HuntTarget {
+    pub fn parity() -> Self {
+        Self {
+            parity: true,
+            shift: 0,
+        }
+    }
+
+    pub fn anywhere() -> Self {
+        Self {
+            parity: false,
+            shift: 0,
+        }
+    }
+
     /// The cells it picks among, each as likely as any other.
     pub fn options(&self, k: &Knowledge) -> u128 {
         let unknown = k.unknown().0;
@@ -78,7 +96,7 @@ impl HuntTarget {
                 .min()
                 .unwrap_or(2);
             let lattice: u128 = (0..CELLS)
-                .filter(|&c| (c / SIZE + c % SIZE).is_multiple_of(smallest))
+                .filter(|&c| (c / SIZE + c % SIZE + self.shift).is_multiple_of(smallest))
                 .fold(0, |m, c| m | 1 << c);
             if unknown & lattice != 0 {
                 return unknown & lattice;

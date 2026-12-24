@@ -38,7 +38,7 @@ enum Model {
     /// Exact chances and everything the engine learns, without the search.
     Exact(Box<Broadside>),
     Density(Density),
-    /// Around its hits, else anywhere, or on one checkerboard colour.
+    /// Around its hits, else anywhere, or on one colour of a checkerboard.
     Hunter(HuntTarget),
 }
 
@@ -69,7 +69,18 @@ impl Model {
         match self {
             Model::Exact(e) => Box::new(e.sketch()),
             Model::Density(_) => Box::new(Density::default()),
-            Model::Hunter(h) => Box::new(HuntTarget { parity: h.parity }),
+            Model::Hunter(h) => Box::new(*h),
+        }
+    }
+
+    /// Games played for one trial, in the first rounds and among the last
+    /// few fleets. One game says little, the less the more a model leaves to
+    /// chance, but those of the simple models are over in no time.
+    fn games(&self) -> [usize; 2] {
+        match self {
+            Model::Exact(_) => [1, 1],
+            Model::Density(_) => [1, 10],
+            Model::Hunter(_) => [12, 120],
         }
     }
 
@@ -121,11 +132,16 @@ impl Default for Rivals {
 
 impl Rivals {
     pub fn new() -> Self {
+        let off = HuntTarget {
+            shift: 1,
+            ..HuntTarget::parity()
+        };
         let models = vec![
             (Model::exact(), 0.35),
             (Model::Density(Density::default()), 0.3),
-            (Model::Hunter(HuntTarget { parity: true }), 0.25),
-            (Model::Hunter(HuntTarget { parity: false }), 0.1),
+            (Model::Hunter(HuntTarget::parity()), 0.17),
+            (Model::Hunter(off), 0.08),
+            (Model::Hunter(HuntTarget::anywhere()), 0.1),
         ];
         let start: Vec<f64> = models.iter().map(|m| f64::ln(m.1)).collect();
         Self {
@@ -188,13 +204,17 @@ impl Rivals {
             (0..draws).map(|i| (0.0, 0, draw(i, rng))).collect();
         let mut quick: Vec<Box<dyn Shooter>> =
             likely.iter().map(|l| self.models[l.0].sketch()).collect();
+        let games: Vec<[usize; 2]> = likely.iter().map(|l| self.models[l.0].games()).collect();
         let round = |field: &mut Vec<(f64, u32, Layout)>,
                      trials: u32,
+                     last: bool,
                      play: &mut dyn FnMut(usize, Layout) -> f64| {
             for (sum, n, layout) in field.iter_mut() {
                 for _ in 0..trials {
                     for (i, &(_, w)) in likely.iter().enumerate() {
-                        *sum += w * play(i, *layout);
+                        let n = games[i][last as usize];
+                        let shots: f64 = (0..n).map(|_| play(i, *layout)).sum();
+                        *sum += w * shots / n as f64;
                     }
                     *n += 1;
                 }
@@ -204,15 +224,15 @@ impl Rivals {
         // Everyone gets one quick trial against each model and the better
         // third four more.
         let mut sketched = |i: usize, l: Layout| play_out(quick[i].as_mut(), l, rng) as f64;
-        round(&mut field, 1, &mut sketched);
+        round(&mut field, 1, false, &mut sketched);
         field.truncate((draws / 3).max(keep));
-        round(&mut field, 4, &mut sketched);
+        round(&mut field, 4, false, &mut sketched);
         // The finalists meet the models themselves, and that alone counts.
         field.truncate(2 * keep);
         for f in &mut field {
             (f.0, f.1) = (0.0, 0);
         }
-        round(&mut field, FINALS, &mut |i, l| {
+        round(&mut field, FINALS, true, &mut |i, l| {
             play_out(self.models[likely[i].0].shooter(), l, rng) as f64
         });
         field.truncate(keep);
@@ -239,8 +259,8 @@ mod tests {
     fn opponents_are_told_apart_by_their_shots() {
         let mut opponents: [(usize, Box<dyn Shooter>); 3] = [
             (1, Box::new(Density::default())),
-            (2, Box::new(HuntTarget { parity: true })),
-            (3, Box::new(HuntTarget { parity: false })),
+            (2, Box::new(HuntTarget::parity())),
+            (4, Box::new(HuntTarget::anywhere())),
         ];
         for (i, shooter) in &mut opponents {
             let trust = watched(shooter.as_mut(), 3).trust();

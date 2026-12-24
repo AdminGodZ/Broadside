@@ -22,6 +22,7 @@ use crate::fleet::{FLEET_CELLS, LENGTHS, SEGMENTS, SHIPS, Ship};
 use crate::game::{Knowledge, Layout, Outcome};
 use crate::posterior::Posterior;
 use crate::rng::Rng;
+use crate::symmetry::TRANSFORMS;
 use std::sync::Arc;
 
 /// What the shooter expects of the opponent's placement beyond the rules:
@@ -101,6 +102,9 @@ pub struct Search {
     pub formations: bool,
     /// Test for an exact replay of the previous fleet during play.
     pub replay: bool,
+    /// With a network: the symmetries of the board it looks at a position
+    /// under, 1 to 8. What it makes of them is averaged.
+    pub views: usize,
 }
 
 pub struct Broadside {
@@ -256,6 +260,7 @@ impl Broadside {
                 hunt: true,
                 formations: true,
                 replay: true,
+                views: 1,
             },
             prior: None,
             learner: Some(Learner::default()),
@@ -656,7 +661,7 @@ impl Broadside {
                 // The network is not symmetric to the last digit. Turning
                 // the board anew every game keeps the opening from always
                 // starting in the same corner.
-                self.turn = rng.below(crate::symmetry::TRANSFORMS as u64) as usize;
+                self.turn = rng.below(TRANSFORMS as u64) as usize;
             }
         }
         let mut s = self.search;
@@ -682,8 +687,20 @@ impl Broadside {
             Step::Hunt(h) => h,
         };
         if let Some(net) = &self.net {
-            let x = hunt.input(k, self.prior.as_deref(), self.turn);
-            let scores = net::unturn(&net.scores(&x), self.turn);
+            let q = hunt.chances(k, self.prior.as_deref());
+            let mut scores = [0.0; CELLS];
+            let views = s.views.clamp(1, TRANSFORMS);
+            for t in (self.turn..).take(views).map(|t| t % TRANSFORMS) {
+                let own = net::unturn(&net.scores(&hunt.input(k, &q, t)), t);
+                for (s, o) in scores.iter_mut().zip(own) {
+                    *s += o;
+                }
+            }
+            if views == TRANSFORMS {
+                // Cells that mirror each other are now alike but for the
+                // rounding. Let chance decide between them.
+                scores = scores.map(|s| (s * 256.0).round());
+            }
             return best_random(hunt.pool, &scores, rng);
         }
         let (scores, pool) = (hunt.scores, hunt.pool);
@@ -777,7 +794,7 @@ impl Broadside {
         let (certain, _) = certain_cells(mix.as_ref().map_or(&p, |m| &m.support), k);
         let slots = self.slots(k, &p);
         let hunt = self.hunt(k, self.search, p, mix, slots, certain, None);
-        Some(hunt.input(k, self.prior.as_deref(), t))
+        Some(hunt.input(k, &hunt.chances(k, self.prior.as_deref()), t))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -893,11 +910,16 @@ pub struct Hunt {
 }
 
 impl Hunt {
-    /// The network's view of the position on the board turned by `t`, for
-    /// an opponent expected to place by `tilt`.
-    pub fn input(&self, k: &Knowledge, tilt: Option<&Tilt>, t: usize) -> net::Input {
+    /// The chance of each afloat ship at each placement, for an opponent
+    /// expected to place by `tilt`.
+    pub fn chances(&self, k: &Knowledge, tilt: Option<&Tilt>) -> Box<net::Chances> {
         let slots = self.slots.as_deref();
-        let q = &slot_chances(&self.p, self.mix.as_ref(), Prior { tilt, slots }, k);
+        slot_chances(&self.p, self.mix.as_ref(), Prior { tilt, slots }, k)
+    }
+
+    /// The network's view of the position on the board turned by `t`, with
+    /// the ships' chances `q`.
+    pub fn input(&self, k: &Knowledge, q: &net::Chances, t: usize) -> net::Input {
         let base = self.scores.map(|s| s / self.whole);
         net::input(k, q, self.p.layouts as f64, self.cover, &base, t)
     }

@@ -121,7 +121,8 @@ fn play(
                             x
                         }
                         _ => {
-                            let x = Box::new(h.input(&k, e.prior.as_deref(), t));
+                            let q = h.chances(&k, e.prior.as_deref());
+                            let x = Box::new(h.input(&k, &q, t));
                             net.forward(&x, &mut a);
                             x
                         }
