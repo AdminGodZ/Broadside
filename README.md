@@ -638,6 +638,9 @@ Production moves only when a release build is explicitly promoted.
    production release. It checks every file's checksum and attestation, builds the website from
    the tag, and compares each file of the live site, the offline game included, with that build.
 
+Releases before 0.4.1 aren't locked. `.github/older-releases.sha256` holds their checksums, and a
+weekly workflow checks that their files are still the same.
+
 Vercel runs `site/vercel-build.sh`, which installs Rust with a fixed, checked rustup and builds the Astro site in `site/`.
 Its `prebuild` step builds the browser game into `/play`. Work on
 it with `cd site && npm install && npm run dev`. `npm run test:e2e` plays the built site end to end

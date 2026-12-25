@@ -1,0 +1,41 @@
+name: Older releases unchanged
+
+# Releases from 0.4.1 on are locked by GitHub. The ones before can't be locked afterwards, so
+# their checksums, taken on 2026-12-25, are kept in .github/older-releases.sha256. This compares
+# them with what GitHub serves, and fails if a file was changed, added or removed.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/older-releases.sha256", ".github/workflows/older-releases.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: older-releases-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: Compare checksums
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare with the checksums GitHub reports
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags=$(cut -d ' ' -f 3 .github/older-releases.sha256 | cut -d / -f 1 | sort -u)
+          while read -r tag; do
+            # shellcheck disable=SC2016 # $tag in there belongs to jq
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" \
+              --jq '.tag_name as $tag | .assets[] | "\(.digest | ltrimstr("sha256:"))  \($tag)/\(.name)"'
+          done <<< "$tags" | LC_ALL=C sort -k 2 > now.sha256
+          LC_ALL=C sort -k 2 .github/older-releases.sha256 | diff - now.sha256
+          echo "$(wc -l < now.sha256) files unchanged"
