@@ -287,6 +287,9 @@ async function finish(youWon: boolean) {
   const reveal = call(["bs_reveal"]);
   call(["bs_finish"]);
   if (heatOn()) refreshHeat();
+  // The next fleet can take a while: look for it before it is asked for, but
+  // never on the page's own thread.
+  if (inWorker) call(["bs_prepare"]);
   const slots = await reveal;
   if (g !== game) return;
   for (const b of $("target").querySelectorAll(".sinker")) b.classList.remove("sinker");

@@ -66,6 +66,14 @@ fn without() -> Broadside {
     e
 }
 
+/// The search over listed placements alone, not thinking again along its
+/// lines of play.
+fn shallow() -> Broadside {
+    let mut e = without();
+    e.search.deep_worlds = 0;
+    e
+}
+
 /// The search over listed placements alone, given a great deal of time.
 fn patient() -> Broadside {
     let mut e = without();
@@ -89,9 +97,11 @@ fn a_destroyer_in_twenty_cells() {
     let order = last::best(Bitboard(open), 2, 1_000_000).unwrap();
     assert_eq!((order.shot, order.total, order.placements), (74, 172, 26));
     assert_eq!(last::after(Bitboard(open), 2, 64, 1_000_000), Some(175));
-    // The search over listed placements gets there only with more time
-    // (it took 175 before its lines of play followed the cover rule)...
-    assert_eq!(total(without, sunk, 4, open), (173, 26));
+    // The search over listed placements gets there only by thinking again
+    // along its lines of play, or with more time (it took 175 before those
+    // lines followed the cover rule)...
+    assert_eq!(total(shallow, sunk, 4, open), (173, 26));
+    assert_eq!(total(without, sunk, 4, open), (172, 26));
     assert_eq!(total(patient, sunk, 4, open), (172, 26));
     // ...the engine, knowing the order outright, at once.
     assert_eq!(total(Broadside::new, sunk, 4, open), (172, 26));

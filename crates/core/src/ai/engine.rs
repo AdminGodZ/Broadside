@@ -13,14 +13,16 @@ use super::Shooter;
 use super::habits::{self, Habits, KINDS, Mix};
 use super::hiding::Hiding;
 use super::last;
+use super::net::{self, Net};
 use super::placement::Tilt;
 use super::repeats::{Repeats, SlotWeights};
 use super::search::{self, Tree};
 use crate::bitboard::{Bits, CELLS};
-use crate::fleet::{FLEET_CELLS, LENGTHS, SEGMENTS, SHIPS, Ship, THROUGH};
+use crate::fleet::{FLEET_CELLS, LENGTHS, SEGMENTS, SHIPS, Ship};
 use crate::game::{Knowledge, Layout, Outcome};
 use crate::posterior::Posterior;
 use crate::rng::Rng;
+use crate::symmetry::TRANSFORMS;
 use std::sync::Arc;
 
 /// What the shooter expects of the opponent's placement beyond the rules:
@@ -72,6 +74,8 @@ pub struct Search {
     /// Lines of play through positions with at most this many placements
     /// continue with the best of the likeliest cells instead of greedily.
     pub deep_worlds: usize,
+    /// Likeliest cells tried at each of those positions.
+    pub deep_candidates: usize,
     /// Positions too large to list: search over sampled placements while at
     /// most this many ships are afloat (0 = never).
     pub max_afloat: usize,
@@ -119,6 +123,10 @@ pub struct Broadside {
     /// Whether the opponent hides its ships where our hunting comes late;
     /// learns from its fleets and our shots while `learner` is set.
     pub hiding: Hiding,
+    /// Judges the shots before the search (None = the hand-made rules).
+    pub net: Option<Arc<Net>>,
+    /// The symmetry the network sees this game's board under.
+    pub turn: usize,
 }
 
 /// Learns the opponent's placement habits by model selection.
@@ -234,11 +242,12 @@ impl Broadside {
         Self {
             threads: 1,
             search: Search {
-                exact_limit: 200_000,
+                exact_limit: 30_000,
                 candidates: 6,
                 solve_worlds: 16,
                 solve_nodes: 2_000,
-                deep_worlds: 0,
+                deep_worlds: 300,
+                deep_candidates: 3,
                 max_afloat: 0,
                 samples: 4000,
                 last_nodes: 2_000,
@@ -255,6 +264,8 @@ impl Broadside {
             habits: Habits::neutral(),
             repeats: Repeats::new(),
             hiding: Hiding::new(),
+            net: Some(net::standard()),
+            turn: 0,
         }
     }
 
@@ -342,6 +353,7 @@ impl Broadside {
                 hunt: false,
                 ..Self::new().search
             },
+            net: None,
             ..Self::new()
         }
     }
@@ -351,22 +363,6 @@ impl Default for Broadside {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Outcomes other than a miss that a shot at `cell` could produce.
-pub fn occupied_outcomes(k: &Knowledge, cell: usize) -> Vec<Outcome> {
-    let mut out = vec![Outcome::Hit];
-    for s in (0..SHIPS).filter(|&s| k.sunk[s].is_none()) {
-        let len = LENGTHS[s];
-        let t = THROUGH[len][cell];
-        let can_finish = t.slots[..t.n as usize]
-            .iter()
-            .any(|&slot| SEGMENTS[len][slot as usize] & !(k.hits.0 | 1 << cell) == 0);
-        if can_finish {
-            out.push(Outcome::Sunk(Ship::from_index(s)));
-        }
-    }
-    out
 }
 
 /// How much each unshot cell is worth shooting: its probability of holding
@@ -443,6 +439,36 @@ pub fn best_random(pool: u128, scores: &[f64; CELLS], rng: &mut Rng) -> usize {
         }
     }
     rng.pick_bit(best.1)
+}
+
+/// Cells whose chance is a smaller share of the favourite's are left out.
+const FAINT: f64 = 0.1;
+
+/// The chances of the cells of `pool` when each is as likely as the
+/// exponential of its score.
+pub(super) fn odds(pool: u128, scores: &[f64; CELLS]) -> Vec<(u8, f64)> {
+    let top = Bits(pool).map(|c| scores[c]).fold(f64::MIN, f64::max);
+    let mut out: Vec<(u8, f64)> = Bits(pool)
+        .map(|c| (c as u8, (scores[c] - top).exp()))
+        .filter(|o| o.1 >= FAINT)
+        .collect();
+    let z: f64 = out.iter().map(|o| o.1).sum();
+    for o in &mut out {
+        o.1 /= z;
+    }
+    out
+}
+
+/// One of the cells, by their chances.
+pub(super) fn draw(odds: &[(u8, f64)], rng: &mut Rng) -> usize {
+    let mut r = rng.f64();
+    for &(c, p) in odds {
+        r -= p;
+        if r < 0.0 {
+            return c as usize;
+        }
+    }
+    odds[odds.len() - 1].0 as usize
 }
 
 /// Highest-scoring cell of `pool`, ties to the lowest cell. Rollouts need a
@@ -636,14 +662,96 @@ impl Broadside {
     }
 
     fn choose_inner<const ROLLOUTS: bool>(&mut self, k: &Knowledge, rng: &mut Rng) -> usize {
-        if k.shots_fired() == 0 && self.search.last_nodes > 0 {
-            last::new_game();
+        if k.shots_fired() == 0 {
+            if self.search.last_nodes > 0 {
+                last::new_game();
+            }
+            if self.net.is_some() {
+                // The network is not symmetric to the last digit. Turning
+                // the board anew every game keeps the opening from always
+                // starting in the same corner.
+                self.turn = rng.below(TRANSFORMS as u64) as usize;
+            }
         }
+        let mut s = self.search;
+        if !ROLLOUTS {
+            s.race = 0;
+            s.max_afloat = 0;
+            s.samples = 0;
+        }
+        let hunt = match self.consider(k, s, rng) {
+            Step::Shot(c) => return c,
+            Step::Search(worlds) => {
+                let mut tree = Tree::new(&worlds, s);
+                // Its own random stream (as below): whatever the search draws
+                // must not shift the tie-breaks of later moves.
+                let race = (self.race.is_some() && s.race > 0)
+                    .then(|| self.race_odds(k, &mut Rng::new(rng.next_u64())))
+                    .flatten();
+                return match race {
+                    Some(lose) => tree.choose_for(k.hits.0, self.threads, &lose),
+                    None => tree.choose(k.hits.0, self.threads),
+                };
+            }
+            Step::Hunt(h) => h,
+        };
+        if let Some(net) = &self.net {
+            return best_random(hunt.pool, &self.judged(net, k, &hunt), rng);
+        }
+        let (scores, pool) = (hunt.scores, hunt.pool);
+        let sample = hunt.mix.is_none() && s.samples >= 2;
+        if (k.afloat_mask().count_ones() as usize) <= s.max_afloat && sample {
+            let mut cands: Vec<usize> = Bits(pool).collect();
+            // Stable sort: ties keep the lowest cell first, like `best_det`.
+            super::sort_cells(&mut cands, |&a, &b| scores[b].total_cmp(&scores[a]));
+            cands.truncate(s.candidates.max(1));
+            if cands.len() > 1 {
+                let mut own = Rng::new(rng.next_u64());
+                let prior = Prior {
+                    tilt: self.prior.as_deref(),
+                    slots: hunt.slots.as_deref(),
+                };
+                let worlds = search::sampled(k, &hunt.p, s.samples, prior, &mut own);
+                return Tree::new(&worlds, s).choose_sampled(k.hits.0, self.threads, &cands);
+            }
+        }
+        best_random(pool, &scores, rng)
+    }
+
+    /// What the network makes of each cell: the more, the better; as
+    /// logarithms of how readily it would fire there.
+    pub(super) fn judged(&self, net: &Net, k: &Knowledge, hunt: &Hunt) -> [f64; CELLS] {
+        let q = hunt.chances(k, self.prior.as_deref());
+        net::unturn(&net.scores(&hunt.input(k, &q, self.turn)), self.turn)
+    }
+
+    /// Where it would fire before any search, and how readily: the chances
+    /// of an engine that draws its shots, or the ties of one that does not.
+    pub(super) fn leaning(&self, k: &Knowledge, rng: &mut Rng) -> Vec<(u8, f64)> {
+        let h = match self.consider(k, self.search, rng) {
+            Step::Shot(c) => return vec![(c as u8, 1.0)],
+            Step::Search(_) => unreachable!("only for engines that do not search"),
+            Step::Hunt(h) => h,
+        };
+        match &self.net {
+            Some(net) => odds(h.pool, &self.judged(net, k, &h)),
+            None => {
+                let top = Bits(h.pool).map(|c| h.scores[c]).fold(f64::MIN, f64::max);
+                let ties: Vec<usize> = Bits(h.pool).filter(|&c| h.scores[c] == top).collect();
+                let each = 1.0 / ties.len() as f64;
+                ties.into_iter().map(|c| (c as u8, each)).collect()
+            }
+        }
+    }
+
+    /// How the next shot is to be found: outright, by search over the
+    /// placements left, or by judgement while they are too many to list.
+    pub fn consider(&self, k: &Knowledge, s: Search, rng: &mut Rng) -> Step {
         let p = Posterior::cached(k, self.threads);
         let unknown = k.unknown().0;
         if p.layouts == 0 {
             // Contradictory reports: nothing to reason from.
-            return rng.pick_bit(unknown);
+            return Step::Shot(rng.pick_bit(unknown));
         }
         // A belief about spacing that fits nothing known was wrong: the
         // rules alone are left.
@@ -652,13 +760,7 @@ impl Broadside {
             .and_then(|kinds| Mix::new(k, &p, &kinds, self.threads));
         let (certain, forced) = certain_cells(mix.as_ref().map_or(&p, |m| &m.support), k);
         if let Some(c) = forced {
-            return c;
-        }
-        let mut s = self.search;
-        if !ROLLOUTS {
-            s.race = 0;
-            s.max_afloat = 0;
-            s.samples = 0;
+            return Step::Shot(c);
         }
         let replay = if s.replay {
             self.repeats.replay(k, &p)
@@ -669,7 +771,8 @@ impl Broadside {
             && odds >= 1.0
         {
             // Probe a cell that also has good support if the fleet is new.
-            return best_random(mask & unknown, &p.cells.map(|w| w as f64), rng);
+            let support = p.cells.map(|w| w as f64);
+            return Step::Shot(best_random(mask & unknown, &support, rng));
         }
         let slots = self.slots(k, &p);
         let prior = Prior {
@@ -686,7 +789,7 @@ impl Broadside {
             if k.hits.count() as usize + len == FLEET_CELLS as usize
                 && let Some(order) = last::best(k.unknown(), len, s.last_nodes)
             {
-                return order.shot;
+                return Step::Shot(order.shot);
             }
         }
         let worlds = match &mix {
@@ -694,17 +797,43 @@ impl Broadside {
             None => search::worlds(k, &p, s.exact_limit, prior),
         };
         if let Some(worlds) = worlds {
-            let mut tree = Tree::new(&worlds, s);
-            // Its own random stream (as below): whatever the search draws
-            // must not shift the tie-breaks of later moves.
-            let race = (self.race.is_some() && s.race > 0)
-                .then(|| self.race_odds(k, &mut Rng::new(rng.next_u64())))
-                .flatten();
-            return match race {
-                Some(lose) => tree.choose_for(k.hits.0, self.threads, &lose),
-                None => tree.choose(k.hits.0, self.threads),
-            };
+            return Step::Search(worlds);
         }
+        Step::Hunt(Box::new(self.hunt(k, s, p, mix, slots, certain, replay)))
+    }
+
+    /// The network's view of a position, whatever the engine would do there,
+    /// on the board turned by `t`. `None` for contradictory reports.
+    pub fn view(&self, k: &Knowledge, t: usize) -> Option<net::Input> {
+        let p = Posterior::cached(k, self.threads);
+        if p.layouts == 0 {
+            return None;
+        }
+        let mix = self
+            .spacing()
+            .and_then(|kinds| Mix::new(k, &p, &kinds, self.threads));
+        let (certain, _) = certain_cells(mix.as_ref().map_or(&p, |m| &m.support), k);
+        let slots = self.slots(k, &p);
+        let hunt = self.hunt(k, self.search, p, mix, slots, certain, None);
+        Some(hunt.input(k, &hunt.chances(k, self.prior.as_deref()), t))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn hunt(
+        &self,
+        k: &Knowledge,
+        s: Search,
+        p: Posterior,
+        mix: Option<Mix>,
+        slots: Option<Arc<SlotWeights>>,
+        certain: u128,
+        replay: Option<(u128, f64)>,
+    ) -> Hunt {
+        let prior = Prior {
+            tilt: self.prior.as_deref(),
+            slots: slots.as_deref(),
+        };
+        let unknown = k.unknown().0;
         let sunk_len: u32 = (0..SHIPS)
             .filter(|&s| k.sunk[s].is_some())
             .map(|s| LENGTHS[s] as u32)
@@ -728,6 +857,7 @@ impl Broadside {
         // Even while following a hit, prefer a probe that also rules out
         // places for an untouched Destroyer. Scale the bonus by the chance
         // that the Destroyer is still untouched.
+        let mut cover = 0;
         if s.cover > 0.0 && (hunting || s.hunt) && k.sunk[SHIPS - 1].is_none() && certain == 0 {
             let support = mix.as_ref().map_or(&p, |m| &m.support);
             let live = &support.ships[SHIPS - 1];
@@ -749,7 +879,8 @@ impl Broadside {
             } else {
                 0.8 * unhit as f64 / support.layouts as f64
             };
-            for c in Bits(super::cover::cover_cells(across, down)) {
+            cover = super::cover::cover_cells(across, down);
+            for c in Bits(cover) {
                 scores[c] += s.cover * scale * whole;
             }
         }
@@ -762,20 +893,101 @@ impl Broadside {
                 scores[c] += odds * whole;
             }
         }
-        let sample = mix.is_none() && s.samples >= 2;
-        if (k.afloat_mask().count_ones() as usize) <= s.max_afloat && sample {
-            let mut cands: Vec<usize> = Bits(pool).collect();
-            // Stable sort: ties keep the lowest cell first, like `best_det`.
-            super::sort_cells(&mut cands, |&a, &b| scores[b].total_cmp(&scores[a]));
-            cands.truncate(s.candidates.max(1));
-            if cands.len() > 1 {
-                let mut own = Rng::new(rng.next_u64());
-                let worlds = search::sampled(k, &p, s.samples, prior, &mut own);
-                return Tree::new(&worlds, s).choose_sampled(k.hits.0, self.threads, &cands);
+        Hunt {
+            scores,
+            whole,
+            pool,
+            cover,
+            slots,
+            mix,
+            p,
+        }
+    }
+}
+
+/// How the engine goes about a shot (see `Broadside::consider`).
+pub enum Step {
+    /// This cell, no question.
+    Shot(usize),
+    /// Every placement of the ships afloat, listed for the search.
+    Search(Vec<search::World>),
+    /// Too many placements to list.
+    Hunt(Box<Hunt>),
+}
+
+/// What there is to judge a shot by before the search.
+pub struct Hunt {
+    /// How much each cell is worth by the hand-made rules, `whole` being a
+    /// certain hit.
+    pub scores: [f64; CELLS],
+    pub whole: f64,
+    /// The cells to choose from.
+    pub pool: u128,
+    /// The smallest cover of the Destroyer's places.
+    pub cover: u128,
+    slots: Option<Arc<SlotWeights>>,
+    mix: Option<Mix>,
+    p: Posterior,
+}
+
+impl Hunt {
+    /// The chance of each afloat ship at each placement, for an opponent
+    /// expected to place by `tilt`.
+    pub fn chances(&self, k: &Knowledge, tilt: Option<&Tilt>) -> Box<net::Chances> {
+        let slots = self.slots.as_deref();
+        slot_chances(&self.p, self.mix.as_ref(), Prior { tilt, slots }, k)
+    }
+
+    /// The network's view of the position on the board turned by `t`, with
+    /// the ships' chances `q`.
+    pub fn input(&self, k: &Knowledge, q: &net::Chances, t: usize) -> net::Input {
+        let base = self.scores.map(|s| s / self.whole);
+        net::input(k, q, self.p.layouts as f64, self.cover, &base, t)
+    }
+}
+
+/// The chance of each afloat ship at each placement, under everything
+/// believed about the opponent (see `cell_scores`).
+fn slot_chances(
+    p: &Posterior,
+    mix: Option<&Mix>,
+    prior: Prior,
+    k: &Knowledge,
+) -> Box<net::Chances> {
+    let mut out: Box<net::Chances> = Box::new([[0.0; crate::fleet::SLOTS]; SHIPS]);
+    let mut add = |p: &Posterior, share: f64| {
+        let unknown = k.unknown().0;
+        for ship in Bits(k.afloat_mask() as u128) {
+            let w = &p.ships[ship];
+            if prior.is_none() {
+                for (o, &n) in out[ship].iter_mut().zip(w.iter()) {
+                    *o += (share * n as f64 / p.layouts as f64) as f32;
+                }
+                continue;
+            }
+            let logs: Vec<(usize, f64)> = (0..w.len())
+                .filter(|&slot| w[slot] > 0)
+                .map(|slot| (slot, prior.ln_weight(ship, slot, unknown)))
+                .collect();
+            let top = logs.iter().map(|x| x.1).fold(f64::NEG_INFINITY, f64::max);
+            let weight = |&(slot, log): &(usize, f64)| w[slot] as f64 * (log - top).exp();
+            let z: f64 = logs.iter().map(weight).sum();
+            for x in &logs {
+                out[ship][x.0] += (share * weight(x) / z) as f32;
             }
         }
-        best_random(pool, &scores, rng)
+    };
+    match mix {
+        None => add(p, 1.0),
+        Some(m) => {
+            for (kind, share) in m.kinds().into_iter().enumerate() {
+                if share > 0.0 {
+                    add(&m.posterior(kind), share);
+                }
+            }
+        }
     }
+    out
 }
 
 #[cfg(test)]
@@ -899,7 +1111,8 @@ mod tests {
             }
             let p = Posterior::compute(&k);
             for x in Bits(k.unknown().0) {
-                let total: u64 = occupied_outcomes(&k, x)
+                let total: u64 = k
+                    .occupied_outcomes(x)
                     .into_iter()
                     .map(|o| {
                         let mut k2 = k;
@@ -917,6 +1130,21 @@ mod tests {
 mod learner_tests {
     use super::*;
     use crate::game::Layout;
+
+    #[test]
+    fn shots_are_drawn_by_their_odds() {
+        let mut scores = [0.0; CELLS];
+        scores[7] = 2f64.ln();
+        scores[9] = -5.0;
+        scores[11] = 9.0;
+        // Cell 11 is not in the pool and 9 too unlikely to bother with.
+        let o = odds(1 << 7 | 1 << 8 | 1 << 9, &scores);
+        assert_eq!(o.iter().map(|o| o.0).collect::<Vec<_>>(), [7, 8]);
+        assert!((o[0].1 - 2.0 / 3.0).abs() < 1e-12);
+        let mut rng = Rng::new(5);
+        let n = (0..30_000).filter(|_| draw(&o, &mut rng) == 7).count();
+        assert!((n as f64 / 30_000.0 - 2.0 / 3.0).abs() < 0.02, "{n}");
+    }
 
     #[test]
     fn learner_keeps_uniform_prior_against_uniform_placement() {

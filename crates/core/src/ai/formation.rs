@@ -98,6 +98,17 @@ pub(super) fn interior(rng: &mut Rng) -> Layout {
     complete(slots, 0, rng)
 }
 
+/// Ships that do not lie side by side, with as few cells as possible on one
+/// colour of the checkerboard. `None` if none came up.
+pub(super) fn scattered(rng: &mut Rng, avoid: usize) -> Option<Layout> {
+    (0..200).map(|_| Layout::random(rng)).find(|layout| {
+        layout.contact() != 2
+            && LENGTHS.iter().enumerate().all(|(s, len)| {
+                len.is_multiple_of(2) || colour(layout.slots[s] as usize / 2) != avoid
+            })
+    })
+}
+
 fn complete(mut slots: [Option<u8>; SHIPS], avoid: u128, rng: &mut Rng) -> Layout {
     let mut used = avoid;
     for (s, slot) in slots.iter().enumerate() {
@@ -143,17 +154,9 @@ impl Defence {
         let hunts = self.colours.iter().sum::<f64>();
         if hunts >= 14.0
             && let Some(chosen) = self.colours.iter().position(|&x| x >= 0.95 * hunts)
+            && let Some(layout) = scattered(rng, chosen)
         {
-            for _ in 0..200 {
-                let layout = Layout::random(rng);
-                if layout.contact() != 2
-                    && LENGTHS.iter().enumerate().all(|(s, len)| {
-                        len.is_multiple_of(2) || colour(layout.slots[s] as usize / 2) != chosen
-                    })
-                {
-                    return Some(layout);
-                }
-            }
+            return Some(layout);
         }
         // Leave a share for ordinary fleets even when both formations
         // work. Occasionally retry one the opponent used to read.
@@ -333,6 +336,21 @@ mod tests {
         }
         assert_eq!(rim.iter().filter(|&&b| b).count(), 36);
         assert!(inside.iter().filter(|&&b| b).count() > 130);
+    }
+
+    #[test]
+    fn scattered_ships_keep_off_a_colour() {
+        let mut rng = Rng::new(736);
+        for avoid in [0, 1] {
+            let found: Vec<Layout> = (0..40).filter_map(|_| scattered(&mut rng, avoid)).collect();
+            assert!(found.len() > 30, "{}", found.len());
+            for l in found {
+                assert!(l.contact() < 2);
+                // 17 cells, three ships of odd length: 7 is the fewest.
+                let on = l.occupied().iter().filter(|&c| colour(c) == avoid).count();
+                assert_eq!(on, 7);
+            }
+        }
     }
 
     #[test]

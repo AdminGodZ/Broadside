@@ -7,7 +7,7 @@
 
 <p align="center">
   <b>A Battleship engine that weighs every possible fleet on every shot.</b><br>
-  Rust · exact Bayesian inference · endgame search · learns its opponent · plays in the browser
+  Rust · exact Bayesian inference · a small neural network · endgame search · learns its opponent · plays in the browser
 </p>
 
 <p align="center">
@@ -22,10 +22,10 @@
 
 <table>
 <tr>
-<td align="center" width="25%"><h3>43.8</h3>mean shots to sink a random fleet</td>
+<td align="center" width="25%"><h3>43.6</h3>mean shots to sink a random fleet</td>
 <td align="center" width="25%"><h3>30,093,975,536</h3>fleet layouts, all counted on every turn</td>
-<td align="center" width="25%"><h3>~45 ms</h3>the full posterior of an empty board, one core</td>
-<td align="center" width="25%"><h3>1.0</h3>shots per game better than the classic density bot</td>
+<td align="center" width="25%"><h3>~47 ms</h3>the full posterior of an empty board, one core</td>
+<td align="center" width="25%"><h3>1.2</h3>shots per game better than the classic density bot</td>
 </tr>
 </table>
 
@@ -67,19 +67,23 @@ the ship's name. A hit alone does not say which ship it struck.
 Every layout consistent with the misses, hits and sinking reports (which ship sank, and when) is
 counted exactly. Sunk ships are enumerated, hits are assigned to afloat ships by exact-cover search,
 and ships touching no hit are counted in closed form with popcounts: all pairs minus overlapping
-pairs. All 30 billion layouts of an empty board, with exact per-cell odds, take about 45 ms on one
+pairs. All 30 billion layouts of an empty board, with exact per-cell odds, take about 47 ms on one
 core. Early positions are cached up to board symmetry.
 </td></tr>
 <tr><td><b>Shooting</b></td><td>
-Early on, a first hit on a short ship is worth extra. Finding the Destroyer early can save a
-long hunt at the end. The heat map still shows estimated hit chances.
-Once the ships afloat have few enough joint placements to list (200,000 by default), the engine
+The likeliest cell is not always the best shot. Finding the Destroyer early can save a long hunt at
+the end, and some misses teach more than others. While there are too many layouts to list, a small
+convolutional network (27,458 weights, 54 KB) makes that judgement. It guesses nothing about the
+fleet: it reads the exact chances of every ship on every cell and learned what to do with them by
+playing (<a href="#the-hunting-network">below</a>).
+<br><br>
+Once the ships afloat have few enough joint placements to list (30,000 by default), the engine
 searches. Each listed placement is a possible world, and a later position is just the subset
 of worlds that agree with the shots since, so whole lines of play are judged by splitting lists,
 with no further inference. The likeliest shots are compared by playing each to the end in every
-world. Positions with few worlds left are solved outright. With the two-cell ship still afloat,
-its shots favour a smallest set of cells that touches every place that ship can be
-(<a href="#hunting-the-smallest-ship">below</a>).
+world, thinking again along the way once at most 300 worlds are left. Positions with few worlds left
+are solved outright. With the two-cell ship still afloat, those lines favour a smallest set of
+cells that touches every place that ship can be (<a href="#hunting-the-smallest-ship">below</a>).
 </td></tr>
 <tr><td><b>A certain hit is not always right</b></td><td>
 A cell can be sure to hold a ship while it is unclear which ship. Hitting it changes which later shot
@@ -87,12 +91,17 @@ announces which sinking, and that can cost information. The engine takes a certa
 thinking only when the same ship holds that cell in every layout; otherwise the search decides.
 </td></tr>
 <tr><td><b>Placement</b></td><td>
-The Destroyer can lie between a longer ship and the rim, or between two longer ships. Once
-those ships sink, the strip they leave looks unpromising to a shooter hunting by probability.
-The placer varies both arrangements and keeps track of how often the opponent finds each one
-early. It also uses the earlier mix of tilted fleets and fleets hidden from the opponent's hunt.
-Against an opponent who consistently hunts on one checkerboard colour, it separates the ships
-and puts as many cells as possible on the other colour.
+The placer keeps six players the opponent could be: copies of this engine with and without its
+network, the density bot, checkerboard hunters on either colour, and one who hunts anywhere. They
+see what the opponent saw and learn from the same games, and each is believed by how well it
+explains the shots the opponent really fired.
+<br><br>
+Before a game, fleets of many kinds are drawn and played out against those copies: Destroyers
+sheltered by longer ships, fleets hidden where the hunt came late, ships spread out off one
+checkerboard colour, tilted and random fleets. The best are varied by moving one ship and tried
+again, and one of the last five is placed. A copy that learns moves with the opponent, so a kind of
+fleet it has caught on to is dropped. The first fleet of a match comes from a book of fleets chosen
+the same way beforehand, so that the first game starts at once.
 </td></tr>
 <tr><td><b>Learning across a match</b></td><td>
 The shooter learns cell preferences, repeated placements and whether the opponent hides ships
@@ -120,7 +129,117 @@ measurable.
 
 ## How strong is it
 
-### Version 0.3.0
+### Version 0.4.0
+
+Against the strategy of version 0.3.0, over matches in which both sides learn:
+
+| | Wins | Shots needed by 0.4.0 / by 0.3.0 |
+|---|---:|---:|
+| matches of 10, 2,000 games | **86.8% ± 0.7** | 41.9 / 56.5 |
+| matches of 50, 2,000 games | **84.3% ± 0.8** | 43.5 / 55.5 |
+
+Most of that comes from the placement. With the new shooter on both sides and only the placement
+differing, the new placer won 77.5% ± 1.0 of 2,000 games in matches of ten: its fleets took 51.6
+shots to sink, the earlier ones 41.7.
+
+Against 30,000 uniformly random fleets, a fresh opponent each game, Broadside averaged **43.551 ±
+0.048 shots**, with a median of 43; the middle 80% of games took 33 to 55 shots. Version 0.3.0
+needed 43.809 ± 0.047 on the same fleets. With the luck taken out of the scores the difference is
+clearer. On 20,000 other fleets:
+
+| Shooter | Mean shots | Time per game |
+|---|---:|---:|
+| density (the classic probability-density bot) | 44.783 ± 0.007 | 0.6 ms |
+| version 0.3.0 (up to 200,000 placements, no network) | 43.868 ± 0.006 | 21 ms |
+| **version 0.4.0** | **43.571 ± 0.006** | 14 ms |
+
+The gains hold against fleets that are not random, where the engine relies on what it learned about
+the opponent. Shots saved per game over version 0.3.0, matches of ten, 4,000 games each:
+
+| The opponent's fleets | Shots saved |
+|---|---:|
+| always guard the Destroyer on the rim (`guarded`) | 2.31 ± 0.13 |
+| the engine's earlier placement mix (`equilibrium`) | 0.55 ± 0.14 |
+| ships never touch (`spaced`) | 0.21 ± 0.11 |
+| a new fleet every three games (`repeat3`) | 0.15 ± 0.07 |
+
+`--fair` takes the luck out. The exact chance of every outcome is known before each shot, so what an
+outcome was worth compared with the average over all of them can be taken off the score. That leaves
+the mean as it is, however badly the worth is judged, and shrinks the spread of a game from eight
+shots to less than one. It works for random fleets only. Times are per game on a 24-core machine
+running one game per core. Error bars are one standard error, computed between matches when players
+learn.
+
+```sh
+# 0.3.0 on the current code: over 200 games it gave the same statistics as the release itself
+OLD=broadside:exact=200000,deep=0,net=0
+broadside duel broadside $OLD --placer-a broadside --placer-b broadside:trials=0 \
+  --match 10 --games 2000 --seed 440001
+broadside duel broadside $OLD --placer-a broadside --placer-b broadside:trials=0 \
+  --match 50 --games 2000 --seed 440002
+broadside duel broadside broadside --placer-a broadside --placer-b broadside:trials=0 \
+  --match 10 --games 2000 --seed 440007
+broadside sim --shooter broadside --placer uniform --match 1 --games 30000 --seed 500
+broadside compare --fair --games 20000 --seed 930 broadside $OLD density
+broadside compare broadside $OLD --placer guarded --match 10 --games 4000 --seed 440009
+```
+
+### The hunting network
+
+The network sees, for every cell, the exact chance of each ship lying there, what has been shot and
+sunk around it, and the score the hand-made rules give it. Three layers of 3×3 convolutions turn that
+into a correction of the score; a network of zeros plays like the rules. It learned by playing random
+fleets, about four hours in all on a 24-core machine, with proximal policy optimization and the luck taken out
+of every game, which is what makes gains of a hundredth of a shot visible while training.
+
+It saves **0.288 ± 0.008 shots** per game over the rules, with the same search after both (up to
+30,000 placements, 20,000 games), at no cost in time. The search has to list seven times as many
+placements to gain a tenth of a shot. Thinking again along the lines of the search
+(`deep=300`) adds another 0.026 ± 0.003.
+
+```sh
+cargo run --release -p broadside-train -- train --out net.bin --minutes 60   # --init FILE to go on
+cargo run --release -p broadside-train -- pack --net net.bin --out crates/core/src/ai/hunt.net
+broadside compare --fair broadside broadside:net=0 --net net.bin --games 20000
+```
+
+### Trying fleets out
+
+Games won in matches of ten, 2,000 games per row. The opponents place at random, so that only their
+shooting matters:
+
+| Opposing shooter | Broadside wins | Shots it needs against us |
+|---|---:|---:|
+| density | 94.2% ± 0.5 | 60.1 |
+| parity (checkerboard hunting) | 78.3% ± 0.9 | 53.1 |
+| an exact shooter that always takes the likeliest cell before its search, which learns | 69.8% ± 1.1 | 50.6 |
+
+The first two are among the players the placer keeps copies of; the third is not. Version 0.3.0 won
+81.4% and 77.2% against the first two over 1,200 games, with a faster setting of its shooter: the
+gain against checkerboard hunters is small. How the placer fares against people has not been measured.
+
+- **Trials.** The default tries 100 fleets before a game, about a second on one core. With 40, as in
+  the browser, it won 46.7% ± 1.6 of 1,200 games against the default: its fleets fell about a shot
+  earlier.
+- **The book.** 2,000 fleets, each the outcome of 1,000 trials. Over 2,000 first games its fleets took
+  0.26 ± 0.17 shots longer to sink than fleets looked for on the spot, which is within the error; what
+  it saves is the wait. `broadside-train book --out first.fleets` writes it.
+- **Unpredictable shots do not help.** Such a placer knows how the engine shoots. Drawing each shot by
+  the network's odds instead of taking its favourite made no difference against it (49.3% ± 1.5 for
+  the favourite, 1,200 games).
+
+```sh
+broadside duel broadside density --placer-a broadside --match 10 --games 2000 --seed 440005
+broadside duel broadside parity --placer-a broadside --match 10 --games 2000 --seed 440006
+broadside duel broadside broadside:exact=3000,deep=0,net=0,hunt=0,cover=0 --placer-a broadside \
+  --match 10 --games 2000 --seed 440008
+broadside duel broadside broadside --placer-a broadside:trials=40 --placer-b broadside \
+  --match 10 --games 1200 --seed 440010
+broadside duel broadside broadside --placer-a broadside --placer-b broadside:book=0 --games 2000 --seed 440011
+```
+
+<details>
+<summary><b>Version 0.3.0</b> (measured with that release; the commands are for it too)</summary>
 
 Broadside averaged **43.809 ± 0.047 shots** over 30,000 uniformly random fleets, with the default
 200,000-placement search and a fresh opponent each game. The median was 43 shots. The middle
@@ -202,6 +321,8 @@ broadside compare broadside:exact=3000 broadside:exact=3000,hunt=0 --games 24000
 broadside compare broadside broadside:hunt=0 --games 2800 --seed 19453
 ```
 
+</details>
+
 ### Version 0.2.0 reference results
 
 The figures and example commands below through “Hiding the fleet” refer to the older engine.
@@ -217,7 +338,7 @@ Mean shots to sink a uniformly placed fleet, version 0.2.0, 100,000 games each u
 | density (the classic probability-density bot) | 44.79 ± 0.03 | |
 | greedy (exact posterior, no search) | 44.60 ± 0.03 | 0.13 ms/game |
 | broadside, search up to 30,000 placements | 43.98 ± 0.03 | 6.3 ms/game |
-| **broadside, default: up to 200,000 placements** | **43.88 ± 0.05** (30,000 games) | 34 ms/game |
+| **broadside, its default: up to 200,000 placements** | **43.88 ± 0.05** (30,000 games) | 34 ms/game |
 
 Version 0.1.0 needed 44.15 ± 0.03 with the 30,000 setting and about 44.04 with the default; the
 difference is the cover rule ([below](#hunting-the-smallest-ship)). Times are per game on a 24-core
@@ -363,7 +484,9 @@ from `assets/data/duel-parity.csv`.</sub>
   where it is free and its answers are provably right.
 - **Thinking again at every later position helps, at a price.** With `deep=300` (lines of play
   through positions of up to 300 placements try the likeliest cells again instead of playing
-  greedily) the 30,000 setting gained 0.07 ± 0.03 shots for ten times the time. Off by default.
+  greedily) the 30,000 setting gained 0.07 ± 0.03 shots for ten times the time. With the network
+  before it and three cells tried instead of six it still saves 0.026 ± 0.003 shots, for three times
+  the time, and is on by default since 0.4.0.
 - **Searching earlier does not pay.** With three ships afloat and too many placements to list,
   searching over 4,000 sampled placements (`afloat=3`) changed the mean by −0.01 ± 0.03 shots
   (1,000 samples: −0.02 ± 0.02), on 10,000 games each.
@@ -444,7 +567,9 @@ broadside assist                 # engine advises shots vs any opponent; you rep
 broadside sim --shooter S --placer P --games N     # shots-to-win statistics (--dump FILE: every game as CSV)
 broadside compare A [A2 ...] B [--placer P]        # shooters on the same layouts, each against the last
                                                    #   (sim and compare take --match N: the players
-                                                   #   keep what they learned for N games)
+                                                   #   keep what they learned for N games;
+                                                   #   compare --fair takes the luck out of the
+                                                   #   scores, for random fleets)
 broadside duel A B [--placer-a P] [--placer-b P]   # head-to-head win rate (--match N: both sides learn;
                                                    #   --dump FILE: shots-to-win histograms as CSV)
 broadside analyze --shooter S    # where the misses happen (hunt vs target, by ships afloat)
@@ -456,15 +581,18 @@ broadside count                  # brute-force count of all 30,093,975,536 layou
 Run with `cargo run --release -p broadside -- <command>`.
 
 - **Shooters:** `broadside`, `greedy`, `density`, `NAME@tiltA`, `parity`, `hunt-target`, `random`, and
-  `broadside:KEY=N,...` to tune the search (`exact`, `cands`, `solve`, `nodes`, `deep`, `afloat`,
-  `samples`, `last`, `race`, `spread`, `cover`; see `Search` in `crates/core/src/ai/engine.rs`) or its
+  `broadside:KEY=N,...` to tune the search (`exact`, `cands`, `solve`, `nodes`, `deep`,
+  `deepcands`, `afloat`, `samples`, `last`, `race`, `spread`, `cover`; see `Search` in `crates/core/src/ai/engine.rs`) or its
   starting beliefs about the opponent: spacing (`apart`, `corners` in percent, `weight` in tenths of
   a game), reusing fleets (`repeats` in thousandths) and hiding from the hunt (`hide` in
-  thousandths; `hide=0` turns the model off). Use `hunt=0` to disable short-ship bonuses and restore
+  thousandths; `hide=0` turns the model off). Use `net=0` to hunt by the
+  hand-made rules instead of the network (or `--net FILE` for other weights), `hunt=0` to disable
+  their short-ship bonuses and restore
   the earlier cover rule, `formations=0` to disable learning the Destroyer formations, and
   `replay=0` to keep only the earlier per-ship repeat model.
-- **Placers:** `broadside` (`broadside:KEY=N,...` to tune it: `judge`, `recall`, `fade`, `top`; see
-  `AdaptivePlacer`, with `guard=0` for the earlier placement policy), `guarded` (always shelter
+- **Placers:** `broadside` (`broadside:KEY=N,...` to tune it: `trials` and `top`, `book=0` to leave out
+  the book; see `AdaptivePlacer`. With `trials=0` it places by the rules of 0.3.0, tuned by `judge`,
+  `recall`, `fade` and `guard`), `guarded` (always shelter
   the Destroyer on the rim), `equilibrium`, `uniform`, `tiltA`, `mix:A=P,...`, and for testing the
   spacing belief `spaced` (no ships touch), `clumped` (every ship lies against another), `swapN`
   (spaced and clumped in turn, N games each) and `contrary` (always the kind of fleet the engine
@@ -478,6 +606,7 @@ Run with `cargo run --release -p broadside -- <command>`.
 crates/
   core/   broadside-core: rules, bitboards, inference, search, placement (pure logic, no I/O)
   cli/    broadside: the command-line front end
+  train/  broadside-train: trains the hunting network and writes the book of first fleets
   wasm/   broadside-wasm: the engine for the browser, a plain C ABI over WebAssembly
 site/     the website and the browser game (Astro): npm run dev / npm run build → dist/, deployed
           by Vercel (vercel.json); the game is src/components/game, dist/broadside.html its offline file
@@ -525,12 +654,17 @@ it with `cd site && npm install && npm run dev`. `npm run test:e2e` plays the bu
 - [x] A placer that shelters the Destroyer and adapts to checkerboard hunters, and a shooter
       that learns the opponent's formations and tests for a repeated fleet during play
 - [x] Count first hits according to the ship found and keep some cover pressure while targeting
+- [x] A network that chooses the shots before the search, trained by playing
+- [x] A placer that tries fleets out against copies of the shooters the opponent could be
 - [ ] Reduce the cost of learned beliefs when few opening positions are shared between games
 - [ ] An exact prior-weighted posterior before the search starts
 - [ ] A shooter that tracks a mixed placer within a game
 - [ ] Tests against outside engines and human players
 - Tried, no gain measured (kept behind settings, off by default): search over sampled placements
   before the afloat ships can be listed (`afloat=N`), race-aware shooting (`race=N`)
+- Tried, no gain measured (removed): looking one shot ahead with the network's own estimate of what
+  is left, averaging the network over the board's eight symmetries, drawing shots by the network's
+  odds so that nobody can know them beforehand
 
 ## Reference numbers
 

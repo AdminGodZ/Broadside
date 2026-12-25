@@ -44,20 +44,31 @@ pub fn guess_sunk_cells(k: &Knowledge) -> u128 {
 
 /// Hunt randomly (optionally on a checkerboard); after a hit, probe its
 /// neighbours, extending lines of two or more hits first.
+#[derive(Clone, Copy)]
 pub struct HuntTarget {
     pub parity: bool,
+    /// Which of the checkerboards that catch every ship: how many cells it
+    /// lies to the left of the one through the corner.
+    pub shift: usize,
 }
 
-impl Shooter for HuntTarget {
-    fn name(&self) -> String {
-        if self.parity {
-            "parity".into()
-        } else {
-            "hunt-target".into()
+impl HuntTarget {
+    pub fn parity() -> Self {
+        Self {
+            parity: true,
+            shift: 0,
         }
     }
 
-    fn choose(&mut self, k: &Knowledge, rng: &mut Rng) -> usize {
+    pub fn anywhere() -> Self {
+        Self {
+            parity: false,
+            shift: 0,
+        }
+    }
+
+    /// The cells it picks among, each as likely as any other.
+    pub fn options(&self, k: &Knowledge) -> u128 {
         let unknown = k.unknown().0;
         let active = k.hits.0 & !guess_sunk_cells(k);
         if active != 0 {
@@ -71,11 +82,11 @@ impl Shooter for HuntTarget {
                 | (v_line << SIZE | v_line >> SIZE);
             let ext = ext & unknown;
             if ext != 0 {
-                return rng.pick_bit(ext);
+                return ext;
             }
             let near = neighbours4(active) & unknown;
             if near != 0 {
-                return rng.pick_bit(near);
+                return near;
             }
         }
         if self.parity {
@@ -85,13 +96,27 @@ impl Shooter for HuntTarget {
                 .min()
                 .unwrap_or(2);
             let lattice: u128 = (0..CELLS)
-                .filter(|&c| (c / SIZE + c % SIZE).is_multiple_of(smallest))
+                .filter(|&c| (c / SIZE + c % SIZE + self.shift).is_multiple_of(smallest))
                 .fold(0, |m, c| m | 1 << c);
             if unknown & lattice != 0 {
-                return rng.pick_bit(unknown & lattice);
+                return unknown & lattice;
             }
         }
-        rng.pick_bit(unknown)
+        unknown
+    }
+}
+
+impl Shooter for HuntTarget {
+    fn name(&self) -> String {
+        if self.parity {
+            "parity".into()
+        } else {
+            "hunt-target".into()
+        }
+    }
+
+    fn choose(&mut self, k: &Knowledge, rng: &mut Rng) -> usize {
+        rng.pick_bit(self.options(k))
     }
 }
 
@@ -106,13 +131,9 @@ pub struct Density {
     pub prior: Option<Arc<Tilt>>,
 }
 
-impl Shooter for Density {
-    fn name(&self) -> String {
-        "density".into()
-    }
-
-    fn choose(&mut self, k: &Knowledge, rng: &mut Rng) -> usize {
-        let unknown = k.unknown().0;
+impl Density {
+    /// How dense each cell is; it fires at the densest.
+    pub fn scores(&self, k: &Knowledge) -> [f64; CELLS] {
         let sunk_cells = guess_sunk_cells(k);
         let active = k.hits.0 & !sunk_cells;
         let blocked = k.misses.0 | sunk_cells;
@@ -137,14 +158,16 @@ impl Shooter for Density {
                 }
             }
         }
-        let mut best = (f64::NEG_INFINITY, 0u128);
-        for c in Bits(unknown) {
-            if score[c] > best.0 {
-                best = (score[c], 1 << c);
-            } else if score[c] == best.0 {
-                best.1 |= 1 << c;
-            }
-        }
-        rng.pick_bit(best.1)
+        score
+    }
+}
+
+impl Shooter for Density {
+    fn name(&self) -> String {
+        "density".into()
+    }
+
+    fn choose(&mut self, k: &Knowledge, rng: &mut Rng) -> usize {
+        super::engine::best_random(k.unknown().0, &self.scores(k), rng)
     }
 }

@@ -13,7 +13,7 @@ use crate::fleet::{FLEET_CELLS, LENGTHS, SEGMENTS, SHIPS, SLOTS};
 use crate::game::{Knowledge, Layout};
 use crate::posterior::Posterior;
 use crate::rng::Rng;
-use crate::symmetry::CELL_MAP;
+use crate::symmetry::{CELL_MAP, SLOT_MAP};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -293,6 +293,13 @@ pub(crate) fn hunt_times(layout: &Layout, shots: &[usize]) -> [f64; CELLS] {
 /// It learns only from shots actually fired: a game ends when either fleet
 /// is sunk, so the opponent's trace usually stops short of sinking ours.
 pub struct AdaptivePlacer {
+    /// Fleets tried out before each game against models of the opponent
+    /// (see `rival`); with 0 the rules below decide alone.
+    pub trials: usize,
+    /// With trials: the first fleet comes from the book of fleets tried out
+    /// beforehand, and later ones are tried next to some of them.
+    pub book: bool,
+    rivals: super::rival::Rivals,
     /// Use a longer ship to shelter the Destroyer while that works.
     pub guard: bool,
     defence: super::formation::Defence,
@@ -340,6 +347,9 @@ impl Default for AdaptivePlacer {
 impl AdaptivePlacer {
     pub fn new() -> Self {
         Self {
+            trials: 100,
+            book: true,
+            rivals: Default::default(),
             guard: true,
             defence: Default::default(),
             equilibrium: MixedPlacer::equilibrium(),
@@ -462,12 +472,56 @@ impl AdaptivePlacer {
     }
 }
 
+/// Fleets for the first game, five placements each. Nothing is known about
+/// the opponent then, so the best of very many can be looked for beforehand:
+/// `broadside-train book` writes this file.
+static BOOK: &[u8] = include_bytes!("first.fleets");
+
+/// One of the fleets of the book, turned or mirrored such that each cell
+/// keeps its colour on a checkerboard: those who hunt on one colour mostly
+/// choose the same one.
+fn opening(rng: &mut Rng) -> Layout {
+    const KEEP_COLOUR: [usize; 4] = [0, 3, 4, 7];
+    let (fleets, _) = BOOK.as_chunks::<SHIPS>();
+    let slots = fleets[rng.below(fleets.len() as u64) as usize];
+    let t = KEEP_COLOUR[rng.below(4) as usize];
+    Layout {
+        slots: std::array::from_fn(|s| SLOT_MAP[t][LENGTHS[s]][slots[s] as usize]),
+    }
+}
+
 impl Placer for AdaptivePlacer {
     fn name(&self) -> String {
         "adaptive".into()
     }
 
     fn place(&mut self, rng: &mut Rng) -> Layout {
+        if self.trials > 0 {
+            if self.book && self.games == 0.0 {
+                return opening(rng);
+            }
+            let mut hidden = Vec::new();
+            if self.games > 0.0 {
+                hidden = self.draws(&self.record(), rng);
+                hidden.truncate(self.trials);
+            }
+            let (trials, keep) = (self.trials, self.among());
+            let book = self.book;
+            let equilibrium = &mut self.equilibrium;
+            let best = self
+                .rivals
+                .hardest(trials, keep, rng, |i, rng| match i % 6 {
+                    0 => super::formation::guarded(rng, false),
+                    1 => super::formation::interior(rng),
+                    2 if book && i / 6 % 2 == 0 => opening(rng),
+                    2 => Layout::random(rng),
+                    3 if i / 6 < hidden.len() => hidden[i / 6].2,
+                    4 => super::formation::scattered(rng, i / 6 % 2)
+                        .unwrap_or_else(|| Layout::random(rng)),
+                    _ => equilibrium.place(rng),
+                });
+            return best[rng.below(best.len() as u64) as usize];
+        }
         if self.guard
             && let Some(fleet) = self.defence.place(rng, self.games == 0.0)
         {
@@ -480,10 +534,12 @@ impl Placer for AdaptivePlacer {
     }
 
     fn learn(&mut self, layout: &Layout, opponent_shots: &[usize]) {
-        if self.guard {
+        if self.trials > 0 {
+            self.rivals.observe(layout, opponent_shots);
+        } else if self.guard {
             self.defence.observe(layout, opponent_shots);
         }
-        if self.games > 0.0 {
+        if self.games > 0.0 && self.trials == 0 {
             self.judge_game(layout, opponent_shots);
         }
         for (l, t) in self.late.iter_mut().zip(hunt_times(layout, opponent_shots)) {
@@ -696,10 +752,18 @@ mod tests {
 mod adaptive_tests {
     use super::*;
 
+    /// The placer that hides by the record alone, without trying fleets out.
+    fn hider() -> AdaptivePlacer {
+        AdaptivePlacer {
+            trials: 0,
+            ..AdaptivePlacer::new()
+        }
+    }
+
     #[test]
     fn adaptive_placers_stay_legal_while_learning() {
         let mut rng = Rng::new(4);
-        let (mut new, mut old) = (AdaptivePlacer::new(), LatenessPlacer::new());
+        let (mut new, mut old) = (hider(), LatenessPlacer::new());
         for g in 0..30 {
             let (a, b) = (new.place(&mut rng), old.place(&mut rng));
             assert!(Layout::new(a.slots).is_some() && Layout::new(b.slots).is_some());
@@ -713,8 +777,34 @@ mod adaptive_tests {
     }
 
     #[test]
+    fn the_first_fleets_are_legal_and_varied() {
+        assert!(BOOK.len().is_multiple_of(SHIPS) && !BOOK.is_empty());
+        for slots in BOOK.as_chunks::<SHIPS>().0 {
+            assert!(Layout::new(*slots).is_some(), "{slots:?}");
+        }
+        let (mut p, mut rng) = (AdaptivePlacer::new(), Rng::new(12));
+        let mut colour = [0; 2];
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..400 {
+            let l = p.place(&mut rng);
+            assert!(Layout::new(l.slots).is_some(), "{l:?}");
+            seen.insert(l.slots);
+        }
+        // Turning a fleet never moves its cells to the other colour.
+        for t in [0, 3, 4, 7] {
+            for (c, &image) in CELL_MAP[t].iter().enumerate() {
+                let own = |c: usize| (c / 10 + c % 10) % 2;
+                assert_eq!(own(c), own(image as usize));
+                colour[own(c)] += 1;
+            }
+        }
+        assert_eq!(colour, [200, 200]);
+        assert!(seen.len() > 60, "only {} different fleets", seen.len());
+    }
+
+    #[test]
     fn hiding_puts_a_ship_where_the_opponent_looks_last() {
-        let mut p = AdaptivePlacer::new();
+        let mut p = hider();
         let mut rng = Rng::new(5);
         // The opponent sweeps the top half in reading order, then the game
         // is over: the bottom half is where it has not looked.
@@ -734,7 +824,7 @@ mod adaptive_tests {
 
     #[test]
     fn an_opponent_who_looks_where_a_hider_hides_is_noticed() {
-        let mut p = AdaptivePlacer::new();
+        let mut p = hider();
         let mut rng = Rng::new(6);
         // Top half first, in reading order: hiding in the bottom half pays.
         let top_first: Vec<usize> = (0..CELLS).take(70).collect();

@@ -14,6 +14,7 @@ export const RELEASES = `${REPO}/releases`;
 /** The day each release came out, newest first. The download section offers all of them. When
  * releasing, add the new version. */
 const RELEASED: Record<string, string> = {
+  "0.4.0": "2026-12-25",
   "0.3.0": "2026-12-13",
   "0.2.0": "2026-11-29",
   "0.1.0": "2026-11-20",

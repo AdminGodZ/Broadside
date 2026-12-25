@@ -3,6 +3,7 @@
 //! Game `i` always uses the same random streams, so results do not depend on
 //! thread count or scheduling.
 
+use crate::ai::luck::Judge;
 use crate::ai::{Placer, Shooter};
 use crate::bitboard::CELLS;
 use crate::game::{Board, Knowledge, Layout};
@@ -188,6 +189,60 @@ fn parallel<T: Send + Default>(
 pub struct Game {
     pub layout: Layout,
     pub shots: u32,
+    /// The shots less the luck in them, if a judge took it out (`fair_games`).
+    pub fair: f64,
+}
+
+/// Plays `games` games of a shooter against fleets placed at random, with a
+/// judge from `judge` taking the luck out of every score (see `ai::luck`):
+/// the same average as `games`, with a fraction of the spread. Fresh players
+/// every game, on the layouts that `games` would use.
+pub fn fair_games(
+    shooter: ShooterFactory,
+    judge: &(dyn Fn() -> Judge + Sync),
+    games: u64,
+    seed: u64,
+    threads: usize,
+    progress: &(dyn Fn(u64) + Sync),
+) -> Vec<Game> {
+    #[derive(Default)]
+    struct Worker(Option<Judge>, Vec<(u64, Game)>);
+    let per_thread = parallel(
+        games,
+        threads,
+        &|i, w: &mut Worker| {
+            let judge = w.0.get_or_insert_with(judge);
+            let mut shooter = shooter();
+            let layout = Layout::random(&mut Rng::stream(seed, 2 * i));
+            let mut rng = Rng::stream(seed, 2 * i + 1);
+            let mut board = Board::new(layout);
+            let mut k = Knowledge::new();
+            let mut fair = 0.0;
+            while !k.won() {
+                let before = k;
+                let cell = shoot(shooter.as_mut(), &mut board, &mut k, &mut rng);
+                let outcome = Board {
+                    layout,
+                    shots: before.shots(),
+                }
+                .fire(cell);
+                fair += 1.0 - judge.luck(&before, cell, outcome);
+            }
+            let shots = k.shots_fired();
+            w.1.push((
+                i,
+                Game {
+                    layout,
+                    shots,
+                    fair,
+                },
+            ));
+        },
+        progress,
+    );
+    let mut all: Vec<(u64, Game)> = per_thread.into_iter().flat_map(|w| w.1).collect();
+    all.sort_unstable_by_key(|g| g.0);
+    all.into_iter().map(|g| g.1).collect()
 }
 
 /// Plays `games` games of a shooter against a placer and returns them in
@@ -218,7 +273,15 @@ pub fn games(
                 sh.learn(&layout, &shots);
                 pl.learn(&layout, &shots);
                 let shots = shots.len() as u32;
-                out.push((i, Game { layout, shots }));
+                let fair = shots as f64;
+                out.push((
+                    i,
+                    Game {
+                        layout,
+                        shots,
+                        fair,
+                    },
+                ));
             }
         },
         &|done| progress((done * match_len).min(games)),
@@ -394,6 +457,24 @@ pub fn duel(
 mod tests {
     use super::*;
     use crate::ai::{self, UniformPlacer};
+
+    /// The games are those of `games`; only the luck is gone from the scores.
+    #[test]
+    fn fair_scores_vary_less_than_the_shots() {
+        let shooter = || ai::shooter("broadside:exact=1000").unwrap();
+        let judge = || Judge::new(ai::net::standard(), 1000);
+        let fair = fair_games(&shooter, &judge, 40, 5, 4, &|_| {});
+        let plain = games(&shooter, &|| Box::new(UniformPlacer), 40, 1, 5, 4, &|_| {});
+        for (f, p) in fair.iter().zip(&plain) {
+            assert_eq!((f.layout, f.shots), (p.layout, p.shots));
+        }
+        let spread = |of: &dyn Fn(&Game) -> f64| {
+            let mean = fair.iter().map(of).sum::<f64>() / 40.0;
+            (fair.iter().map(|g| (of(g) - mean).powi(2)).sum::<f64>() / 39.0).sqrt()
+        };
+        let (left, all) = (spread(&|g| g.fair), spread(&|g| g.shots as f64));
+        assert!(left < all / 3.0, "{left} of {all}");
+    }
 
     /// Shoots the board in reading order: every game takes the same shots.
     struct Sweep;
