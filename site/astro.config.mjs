@@ -1,7 +1,7 @@
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, fontProviders } from "astro/config";
 
-import { FILES, UNICODE_RANGE, ITALIC_RANGE, subsetFonts } from "./scripts/fonts.mjs";
+import { UNICODE_RANGE, ITALIC_RANGE, subsetFonts } from "./scripts/fonts.mjs";
 
 // Fonts: Newsreader from the installed Fontsource package (no network at build
 // time), cut down by scripts/fonts.mjs to the characters, weights and styles the
@@ -25,9 +25,11 @@ export default defineConfig({
       // Draw immediately with a cached face or keep the matched fallback.
       display: "optional",
       options: {
+        // Paths from this folder: Astro names the face after them, and with full paths every
+        // folder the site is built in would give different pages (deploy.yml compares them).
         variants: [
-          { src: [FILES.normal], weight: "400 600", style: "normal", unicodeRange: [UNICODE_RANGE] },
-          { src: [FILES.italic], weight: "400", style: "italic", unicodeRange: [ITALIC_RANGE] },
+          { src: ["./src/fonts/newsreader.woff2"], weight: "400 600", style: "normal", unicodeRange: [UNICODE_RANGE] },
+          { src: ["./src/fonts/newsreader-italic.woff2"], weight: "400", style: "italic", unicodeRange: [ITALIC_RANGE] },
         ],
       },
     },
