@@ -115,6 +115,7 @@ impl Judge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bitboard::Bits;
     use crate::game::{Board, Layout};
     use crate::rng::Rng;
 
@@ -142,7 +143,14 @@ mod tests {
                 let Some(worlds) = p.enumerate_afloat(&k, 3000) else {
                     continue;
                 };
-                let cell = rng.pick_bit(k.unknown().0);
+                // Where the outcome is certain there is no luck.
+                let open = Bits(k.unknown().0)
+                    .filter(|&c| p.cells[c] > 0 && p.cells[c] < p.layouts)
+                    .fold(0, |m, c| m | 1u128 << c);
+                if open == 0 {
+                    continue;
+                }
+                let cell = rng.pick_bit(open);
                 let (mut sum, mut spread) = (0.0, 0.0);
                 for (slots, n) in worlds {
                     let ships = slots.iter().enumerate().filter_map(|(s, slot)| {
@@ -162,6 +170,7 @@ mod tests {
                     spread += n as f64 * luck.abs();
                 }
                 assert!(sum.abs() <= 1e-4 * spread.max(1.0), "{sum} of {spread}");
+                assert!(spread > 0.0, "no luck in an uncertain shot");
                 checked += 1;
             }
         }

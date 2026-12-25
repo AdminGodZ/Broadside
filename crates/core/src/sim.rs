@@ -458,6 +458,24 @@ mod tests {
     use super::*;
     use crate::ai::{self, UniformPlacer};
 
+    /// The games are those of `games`; only the luck is gone from the scores.
+    #[test]
+    fn fair_scores_vary_less_than_the_shots() {
+        let shooter = || ai::shooter("broadside:exact=1000").unwrap();
+        let judge = || Judge::new(ai::net::standard(), 1000);
+        let fair = fair_games(&shooter, &judge, 40, 5, 4, &|_| {});
+        let plain = games(&shooter, &|| Box::new(UniformPlacer), 40, 1, 5, 4, &|_| {});
+        for (f, p) in fair.iter().zip(&plain) {
+            assert_eq!((f.layout, f.shots), (p.layout, p.shots));
+        }
+        let spread = |of: &dyn Fn(&Game) -> f64| {
+            let mean = fair.iter().map(of).sum::<f64>() / 40.0;
+            (fair.iter().map(|g| (of(g) - mean).powi(2)).sum::<f64>() / 39.0).sqrt()
+        };
+        let (left, all) = (spread(&|g| g.fair), spread(&|g| g.shots as f64));
+        assert!(left < all / 3.0, "{left} of {all}");
+    }
+
     /// Shoots the board in reading order: every game takes the same shots.
     struct Sweep;
 

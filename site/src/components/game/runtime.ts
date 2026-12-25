@@ -8,7 +8,8 @@ export type Command =
   | ["bs_ponder"]
   | ["bs_update_heat"]
   | ["bs_reveal"]
-  | ["bs_finish"];
+  | ["bs_finish"]
+  | ["bs_prepare"];
 export type Result = number[] | Float32Array<ArrayBuffer>;
 export type Reply = { result: Result } | { error: string };
 

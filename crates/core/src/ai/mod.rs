@@ -211,7 +211,7 @@ impl Placer for ContraryPlacer {
 
 pub const SHOOTERS: &[&str] = &[
     "broadside",
-    "broadside:KEY=N,... (exact, cands, solve, nodes, deep, deepcands, afloat, samples, last, race, spread, cover, hunt, net, formations, replay; apart, corners, weight, repeats, hide)",
+    "broadside:KEY=N,... (exact, cands, solve, nodes, deep, deepcands, last, race, spread, cover, hunt, net, formations, replay; with net=0: afloat, samples; apart, corners, weight, repeats, hide)",
     "greedy",
     "density",
     "NAME@tiltA (expects tiltA placement)",
@@ -221,7 +221,7 @@ pub const SHOOTERS: &[&str] = &[
 ];
 pub const PLACERS: &[&str] = &[
     "broadside",
-    "broadside:KEY=N,... (trials, book, fade, top, judge, recall, guard)",
+    "broadside:KEY=N,... (trials, book, fade, top; with trials=0: judge, recall, guard)",
     "lateness (the adaptive placer before it hid ship by ship)",
     "equilibrium",
     "uniform",
@@ -291,6 +291,8 @@ fn engine(name: &str) -> Option<engine::Broadside> {
     }
     let s = &mut e.search;
     let valid = s.candidates >= 1 && s.solve_worlds <= 64 && (s.max_afloat == 0 || s.samples >= 2);
+    // Sampled placements are searched only where the network does not decide.
+    let valid = valid && (s.max_afloat == 0 || e.net.is_none());
     // Kinds not named share what is left as under uniform placement.
     let n = habits::neutral();
     let share =
@@ -365,9 +367,12 @@ pub fn placer(name: &str) -> Option<Box<dyn Placer>> {
         // how many of the best layouts drawn the placer picks among.
         n if n.starts_with("broadside:") => {
             let mut p = placement::AdaptivePlacer::new();
+            // Rules that decide only while no fleets are tried out.
+            let mut rules = false;
             for setting in n[10..].split(',') {
                 let (key, v) = setting.split_once('=')?;
                 let v: u64 = v.parse().ok()?;
+                rules |= ["guard", "judge", "recall"].contains(&key);
                 match key {
                     "guard" => p.guard = v != 0,
                     // Fleets tried against models of the opponent (0 = none).
@@ -383,6 +388,9 @@ pub fn placer(name: &str) -> Option<Box<dyn Placer>> {
                     "recall" => p.recall = v as f64 / 100.0,
                     _ => return None,
                 }
+            }
+            if rules && p.trials > 0 {
+                return None;
             }
             Box::new(p)
         }
@@ -401,4 +409,22 @@ pub fn placer(name: &str) -> Option<Box<dyn Placer>> {
         n if n.starts_with("tilt") => Box::new(placement::TiltedPlacer::new(alpha(&n[4..])?)),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A setting that would change nothing is an error, not a surprise.
+    #[test]
+    fn settings_without_effect_are_refused() {
+        for name in ["guard=0", "judge=5", "recall=10", "trials=8,guard=0"] {
+            assert!(placer(&format!("broadside:{name}")).is_none(), "{name}");
+            assert!(placer(&format!("broadside:{name},trials=0")).is_some());
+        }
+        assert!(placer("broadside:trials=8,book=0,top=3").is_some());
+        assert!(shooter("broadside:afloat=3").is_none());
+        assert!(shooter("broadside:afloat=3,net=0").is_some());
+        assert!(shooter("broadside:exact=3000,deep=0,net=0").is_some());
+    }
 }

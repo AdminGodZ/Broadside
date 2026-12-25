@@ -38,7 +38,12 @@ const TOTAL_APART: u64 = 3_851_502_784;
 /// slowest to count.
 const CACHE_MIN_LAYOUTS: u64 = 100_000_000;
 const CACHE_MAX_SHOTS: u32 = 24;
-const CACHE_CAPACITY: usize = 10_000;
+/// Each takes about 9 KB. A browser tab, on a phone too, gets by with less.
+const CACHE_CAPACITY: usize = if cfg!(target_family = "wasm") {
+    1_500
+} else {
+    10_000
+};
 
 const CRUISER: usize = Ship::Cruiser.index();
 const SUBMARINE: usize = Ship::Submarine.index();

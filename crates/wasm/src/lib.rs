@@ -23,6 +23,8 @@ struct Session {
     // Commit the tie-breaks only if the prepared shot actually fires.
     pending: Option<(usize, Rng)>,
     engine_fleet: Layout,
+    /// The one for the next game, if it was looked for ahead.
+    next_fleet: Option<Layout>,
     /// The engine's fleet as the player shoots it, and the player's as the
     /// engine does; what each side knows.
     their_board: Board,
@@ -68,7 +70,10 @@ pub extern "C" fn bs_new_game(seed: f64) {
     SESSION.with(|s| {
         let mut s = s.borrow_mut();
         if let Some(session) = s.as_mut() {
-            session.engine_fleet = session.placer.place(&mut session.rng);
+            session.engine_fleet = match session.next_fleet.take() {
+                Some(fleet) => fleet,
+                None => session.placer.place(&mut session.rng),
+            };
             session.their_board = Board::new(session.engine_fleet);
             session.fleet = None;
             session.pending = None;
@@ -91,6 +96,7 @@ pub extern "C" fn bs_new_game(seed: f64) {
                 fleet: None,
                 pending: None,
                 engine_fleet,
+                next_fleet: None,
                 their_board: Board::new(engine_fleet),
                 our_board: None,
                 player: Knowledge::new(),
@@ -205,6 +211,17 @@ pub extern "C" fn bs_finish() {
     });
 }
 
+/// After `bs_finish`: looks for the engine's next fleet ahead of the next
+/// `bs_new_game`, which can take a second or more. The fleet is the same.
+#[unsafe(no_mangle)]
+pub extern "C" fn bs_prepare() {
+    with(|s| {
+        if s.next_fleet.is_none() {
+            s.next_fleet = Some(s.placer.place(&mut s.rng));
+        }
+    });
+}
+
 /// Return the 100 probabilities in board order. The caller copies them
 /// before the next call, which could grow WebAssembly memory.
 #[unsafe(no_mangle)]
@@ -245,6 +262,10 @@ mod tests {
                 bs_reveal();
                 assert_eq!(bs_engine_fire(), -1);
                 bs_finish();
+                if ponder {
+                    bs_prepare();
+                    bs_prepare();
+                }
                 with(|s| results.extend(s.engine_fleet.slots.map(i32::from)));
             }
             results

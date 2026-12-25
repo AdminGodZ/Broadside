@@ -203,7 +203,7 @@ impl Rivals {
 
     /// The best `keep` of the fleets drawn by `draw` and of others bred from
     /// them, by how often they would hold out against the models; one of
-    /// them is to be placed. About `draws` fleets are tried.
+    /// them is to be placed. About `draws` fleets are tried, two at least.
     pub fn hardest(
         &mut self,
         draws: usize,
@@ -219,8 +219,8 @@ impl Rivals {
             .collect();
         let exact = |m: &Model| matches!(m, Model::Exact(_));
         let draws = match likely.iter().any(|l| exact(&self.models[l.0])) {
-            true => draws,
-            false => draws * CHEAP,
+            true => draws.max(2),
+            false => draws.max(2) * CHEAP,
         };
         let mut seen = Seen::new();
         // How well a fleet did so far, summed over its trials.
@@ -252,7 +252,7 @@ impl Rivals {
             }
             rank(&mut field);
         }
-        field.truncate(4 * keep);
+        field.truncate((4 * keep).min(draws / 5).max(keep));
         for entry in &mut field {
             for _ in 0..FINALS {
                 trial(entry, true, rng);
@@ -374,6 +374,15 @@ mod tests {
         assert_eq!(hard.len(), 40);
         let (hard, random) = (mean(&hard), mean(&random));
         assert!(hard > random + 3.0, "{hard} against {random}");
+    }
+
+    #[test]
+    fn few_draws_are_enough_for_a_fleet() {
+        let (mut rivals, mut rng) = (Rivals::new(), Rng::new(13));
+        for draws in 0..4 {
+            let fleets = rivals.hardest(draws, 5, &mut rng, |_, rng| Layout::random(rng));
+            assert!(!fleets.is_empty(), "{draws} draws");
+        }
     }
 
     #[test]

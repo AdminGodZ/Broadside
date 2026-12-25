@@ -229,7 +229,8 @@ fn cmd_compare(o: &Opts) -> Result<(), String> {
         if fair {
             let n = played.len() as f64;
             let mean = played.iter().map(|g| g.fair).sum::<f64>() / n;
-            let var = played.iter().map(|g| (g.fair - mean).powi(2)).sum::<f64>() / (n - 1.0);
+            let var =
+                played.iter().map(|g| (g.fair - mean).powi(2)).sum::<f64>() / (n - 1.0).max(1.0);
             println!("  less luck: mean {mean:.4} ± {:.4}", (var / n).sqrt());
         }
         println!("  {:.2?}/game", start.elapsed() / games.max(1) as u32);

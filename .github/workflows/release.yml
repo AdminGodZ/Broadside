@@ -27,8 +27,8 @@ jobs:
             exit 1
           fi
       - run: rustup toolchain install
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --release
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --release
 
   cli:
     name: CLI ${{ matrix.target }}
