@@ -4,7 +4,7 @@ import ChevronRight from "@lucide/astro/icons/chevron-right";
 import Download from "@lucide/astro/icons/download";
 import Info from "@lucide/astro/icons/info";
 import Terminal from "@lucide/astro/icons/terminal";
-import { GAME_FILE, SYSTEMS, VERSION, VERSIONS, downloads, releasePage } from "../lib/site";
+import { GAME_FILE, SYSTEMS, VERIFY, VERSION, VERSIONS, downloads, releasePage } from "../lib/site";
 import Button from "./Button.astro";
 import OsIcon from "./OsIcon.astro";
 
@@ -67,7 +67,7 @@ const menuItem = "with-icon flex w-full cursor-pointer rounded py-1.5 pr-3 pl-2.
         </summary>
         <ul class={menuList}>
           {
-            VERSIONS.map(({ version: v, day, released }, i) => (
+            VERSIONS.map(({ version: v, day, released, proven }, i) => (
               <li>
                 <button
                   type="button"
@@ -75,6 +75,7 @@ const menuItem = "with-icon flex w-full cursor-pointer rounded py-1.5 pr-3 pl-2.
                   data-version={v}
                   data-files={downloads(v)}
                   data-page={releasePage(v)}
+                  data-proven={proven}
                   aria-pressed={i === 0 ? "true" : "false"}
                 >
                   <Check class="icon invisible text-ink-soft group-aria-pressed/version:visible" />
@@ -89,6 +90,10 @@ const menuItem = "with-icon flex w-full cursor-pointer rounded py-1.5 pr-3 pl-2.
     </div>
     <p class="mt-4 text-[.95rem] text-ink-soft" id="version-game" hidden>
       The browser game of that version, as one file: <a href={`${downloads(VERSION)}/${GAME_FILE}`} data-file={GAME_FILE}>{GAME_FILE}</a>
+    </p>
+    <p class="mt-4 max-w-[46ch] text-[.95rem] text-ink-soft" id="version-proof" hidden={!VERSIONS[0].proven}>
+      GitHub signs where each file was built. To check yours with the GitHub CLI:
+      <code class="mt-1 block text-ink [overflow-wrap:anywhere]">{VERIFY}</code>
     </p>
     <script is:inline>
       // Runs as soon as the button and the list are parsed, so the generic button never shows first.
@@ -141,6 +146,7 @@ const menuItem = "with-icon flex w-full cursor-pointer rounded py-1.5 pr-3 pl-2.
           if (shown) show(shown.dataset.os);
           else main.href = option.dataset.page;
           document.getElementById("version-game").hidden = option === options[0];
+          document.getElementById("version-proof").hidden = option.dataset.proven !== "true";
           versions.open = false;
           versions.querySelector("summary").focus();
         }

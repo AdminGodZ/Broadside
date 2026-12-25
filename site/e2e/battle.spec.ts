@@ -158,6 +158,27 @@ test("winning: the banner and the record say so", async ({ page }) => {
   await expect(page.locator("#rec-avg")).toHaveText("3.0");
 });
 
+// During a release a browser can ask for a file the server doesn't have yet, and would then keep
+// that "not found" for a year. The page asks the server again.
+for (const [what, file] of [["engine", /\.wasm$/], ["game's script", /\/_astro\/Game\.astro.*\.js$/]] as const) {
+  test(`the ${what} missing at first is asked for again`, async ({ page, errors }) => {
+    let missed = false;
+    // The script is asked for by its preload too: both get the first answer, until the page asks past the cache.
+    await page.route(file, (route) => {
+      if (route.request().resourceType() === "fetch" && (missed || what !== "engine")) return route.continue();
+      missed = true;
+      return route.fulfill({ status: 404, contentType: "text/plain", body: "not found" });
+    });
+    await page.goto("/play");
+    await page.locator("#start").click();
+    await expect(page.locator("#target-col")).toBeVisible();
+    expect((await playOut(page, 2)).engineShots).toBe(2);
+    expect(missed).toBe(true);
+    expect(errors.every((e) => /fail|load|MIME|module/i.test(e)), errors.join("\n")).toBe(true); // the miss itself, logged by the browser
+    errors.length = 0;
+  });
+}
+
 test("an engine that can't load says so", async ({ page, errors }) => {
   await page.route(/\.wasm$/, (route) => route.abort());
   await page.goto("/play");

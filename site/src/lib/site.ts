@@ -20,12 +20,15 @@ const RELEASED: Record<string, string> = {
   "0.1.0": "2026-11-20",
 };
 if (!RELEASED[VERSION]) throw new Error(`no release date for ${VERSION} in src/lib/site.ts`);
+/** The releases from before their files were attested (release.yml): nothing proves where these were built. */
+const UNPROVEN = new Set(["0.1.0", "0.2.0", "0.3.0", "0.4.0"]);
 const written = new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeZone: "UTC" });
 /** Every version on offer, the current one first, with its release day for machines and people. */
 export const VERSIONS = [VERSION, ...Object.keys(RELEASED).filter((v) => v !== VERSION)].map((version) => ({
   version,
   day: RELEASED[version],
   released: written.format(new Date(RELEASED[version])),
+  proven: !UNPROVEN.has(version),
 }));
 
 /** Publishing a release and promoting the site are separate steps. Keep every
@@ -42,6 +45,8 @@ export const SYSTEMS = [
   { id: "linux", name: "Linux, x86-64", button: "Download for Linux", os: "linux", file: "broadside-x86_64-unknown-linux-gnu.tar.gz" },
   { id: "linux-arm", name: "Linux, ARM", button: "Download for Linux", os: "linux", file: "broadside-aarch64-unknown-linux-gnu.tar.gz" },
 ] as const;
+/** What a visitor runs to check that a download was built from this source, with the GitHub CLI. */
+export const VERIFY = `gh attestation verify FILE --repo ${new URL(REPO).pathname.slice(1)}`;
 /** The browser game as one file, in every release. */
 export const GAME_FILE = "broadside.html";
 

@@ -21,6 +21,15 @@ function cellsOf(len: number, slot: number): number[] | null {
   return Array.from({ length: len }, (_, k) => start + (vertical ? 10 * k : k));
 }
 const placed = (len: number, slot: number) => cellsOf(len, slot) as number[]; // slots in the fleet are valid
+/** Whether this is a fleet: five ships on the chart, none over another. Game.astro checks the same before the first paint. */
+function legal(fleet: unknown): fleet is number[] {
+  if (!Array.isArray(fleet) || fleet.length !== SHIPS.length) return false;
+  const cells = SHIPS.map(([, len], s) => {
+    const slot: unknown = fleet[s];
+    return typeof slot === "number" && Number.isInteger(slot) && slot >= 0 && slot < 200 ? cellsOf(len, slot) : null;
+  });
+  return cells.every((c) => c !== null) && new Set(cells.flat()).size === 17;
+}
 /** A random legal fleet, drawn as the engine's Layout::random does (uniform over all fleets), so it needs no engine. */
 function randomSlots(): number[] {
   for (;;) {
@@ -272,9 +281,10 @@ async function finish(youWon: boolean) {
   const b = $("banner");
   b.className = b.className.replace(/\b(win|lose)\b/g, "").trim() + (youWon ? " win" : " lose");
   const left = 17 - hits(S.you);
-  b.innerHTML = youWon
-    ? `<h3>Victory in ${S.you.count} shots</h3><p>You sank the engine's fleet first. It had ${17 - hits(S.it)} of your ship cells still to find.</p>`
-    : `<h3>The engine wins in ${S.it.count} shots</h3><p>You had ${left} ship cell${left === 1 ? "" : "s"} left to find. Its fleet is outlined in enemy waters.</p>`;
+  const [heading, line] = youWon
+    ? [`Victory in ${S.you.count} shots`, `You sank the engine's fleet first. It had ${17 - hits(S.it)} of your ship cells still to find.`]
+    : [`The engine wins in ${S.it.count} shots`, `You had ${left} ship cell${left === 1 ? "" : "s"} left to find. Its fleet is outlined in enemy waters.`];
+  b.replaceChildren(el("h3", { textContent: heading }), el("p", { textContent: line }));
   b.hidden = false;
   $("rec-w").textContent = String(S.record.w);
   $("rec-l").textContent = String(S.record.l);
@@ -299,13 +309,13 @@ async function finish(youWon: boolean) {
     target.layer.append(hull);
   });
 }
-/** The fleet the player last went into battle with, if any. Game.astro checks it the same way before the first paint. */
+/** The fleet the player last went into battle with, if any. */
 function savedFleet(): number[] | null {
   let saved: unknown = null;
   try {
     saved = JSON.parse(localStorage.getItem("broadside.fleet") ?? "null");
   } catch {}
-  return Array.isArray(saved) && saved.length === 5 && saved.every((x) => Number.isInteger(x)) ? saved : null;
+  return legal(saved) ? saved : null;
 }
 function newGame() {
   game++;

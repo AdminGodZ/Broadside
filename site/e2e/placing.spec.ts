@@ -54,6 +54,18 @@ test.describe("the first frame", () => {
   });
 });
 
+// Five whole numbers, but no fleet: off the chart, past its last cell, before its first, one ship over another.
+for (const fleet of [[199, 20, 40, 60, 80], [0, 20, 40, 60, 9999], [-5, 20, 40, 60, 80], [0, 0, 0, 0, 0], [0, 20, 40, 60, 60]]) {
+  test(`a damaged saved fleet gives way to a random one: ${fleet}`, async ({ page }) => {
+    await saveFleet(page, fleet);
+    await page.goto("/play");
+    await expect(page.locator("#msg .msg-sub")).toHaveText(/^A random fleet\./);
+    for (const where of await page.locator("#dock-ships .where").allTextContents()) expect(where).toMatch(SPAN);
+    await page.locator("#start").click();
+    await expect(page.locator("#target-col")).toBeVisible();
+  });
+}
+
 test.describe("placing the fleet", () => {
   test.beforeEach(async ({ page }) => {
     await saveFleet(page);

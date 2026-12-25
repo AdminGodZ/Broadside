@@ -13,7 +13,7 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [["list"], ["github"]] : "list",
-  use: { baseURL: `http://localhost:${PORT}`, trace: "retain-on-failure" },
+  use: { baseURL: `http://127.0.0.1:${PORT}`, trace: "retain-on-failure" },
   // Never another server that happens to be on the port: the tests would run against its build.
   webServer: { command: "node e2e/serve.mjs", port: PORT, reuseExistingServer: false, env: { PORT: String(PORT) } },
   projects: [
