@@ -13,7 +13,7 @@ use crate::fleet::{FLEET_CELLS, LENGTHS, SEGMENTS, SHIPS, SLOTS};
 use crate::game::{Knowledge, Layout};
 use crate::posterior::Posterior;
 use crate::rng::Rng;
-use crate::symmetry::CELL_MAP;
+use crate::symmetry::{CELL_MAP, SLOT_MAP};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -296,6 +296,9 @@ pub struct AdaptivePlacer {
     /// Fleets tried out before each game against models of the opponent
     /// (see `rival`); with 0 the rules below decide alone.
     pub trials: usize,
+    /// With trials: the first fleet comes from the book of fleets tried out
+    /// beforehand, and later ones are tried next to some of them.
+    pub book: bool,
     rivals: super::rival::Rivals,
     /// Use a longer ship to shelter the Destroyer while that works.
     pub guard: bool,
@@ -345,6 +348,7 @@ impl AdaptivePlacer {
     pub fn new() -> Self {
         Self {
             trials: 100,
+            book: true,
             rivals: Default::default(),
             guard: true,
             defence: Default::default(),
@@ -468,6 +472,24 @@ impl AdaptivePlacer {
     }
 }
 
+/// Fleets for the first game, five placements each. Nothing is known about
+/// the opponent then, so the best of very many can be looked for beforehand:
+/// `broadside-train book` writes this file.
+static BOOK: &[u8] = include_bytes!("first.fleets");
+
+/// One of the fleets of the book, turned or mirrored such that each cell
+/// keeps its colour on a checkerboard: those who hunt on one colour mostly
+/// choose the same one.
+fn opening(rng: &mut Rng) -> Layout {
+    const KEEP_COLOUR: [usize; 4] = [0, 3, 4, 7];
+    let (fleets, _) = BOOK.as_chunks::<SHIPS>();
+    let slots = fleets[rng.below(fleets.len() as u64) as usize];
+    let t = KEEP_COLOUR[rng.below(4) as usize];
+    Layout {
+        slots: std::array::from_fn(|s| SLOT_MAP[t][LENGTHS[s]][slots[s] as usize]),
+    }
+}
+
 impl Placer for AdaptivePlacer {
     fn name(&self) -> String {
         "adaptive".into()
@@ -475,18 +497,23 @@ impl Placer for AdaptivePlacer {
 
     fn place(&mut self, rng: &mut Rng) -> Layout {
         if self.trials > 0 {
+            if self.book && self.games == 0.0 {
+                return opening(rng);
+            }
             let mut hidden = Vec::new();
             if self.games > 0.0 {
                 hidden = self.draws(&self.record(), rng);
                 hidden.truncate(self.trials);
             }
             let (trials, keep) = (self.trials, self.among());
+            let book = self.book;
             let equilibrium = &mut self.equilibrium;
             let best = self
                 .rivals
                 .hardest(trials, keep, rng, |i, rng| match i % 6 {
                     0 => super::formation::guarded(rng, false),
                     1 => super::formation::interior(rng),
+                    2 if book && i / 6 % 2 == 0 => opening(rng),
                     2 => Layout::random(rng),
                     3 if i / 6 < hidden.len() => hidden[i / 6].2,
                     4 => super::formation::scattered(rng, i / 6 % 2)
@@ -747,6 +774,32 @@ mod adaptive_tests {
         }
         assert!(new.judged > 0.0 && new.games == 30.0);
         assert!(old.arm_plays.iter().sum::<u32>() == 30);
+    }
+
+    #[test]
+    fn the_first_fleets_are_legal_and_varied() {
+        assert!(BOOK.len().is_multiple_of(SHIPS) && !BOOK.is_empty());
+        for slots in BOOK.as_chunks::<SHIPS>().0 {
+            assert!(Layout::new(*slots).is_some(), "{slots:?}");
+        }
+        let (mut p, mut rng) = (AdaptivePlacer::new(), Rng::new(12));
+        let mut colour = [0; 2];
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..400 {
+            let l = p.place(&mut rng);
+            assert!(Layout::new(l.slots).is_some(), "{l:?}");
+            seen.insert(l.slots);
+        }
+        // Turning a fleet never moves its cells to the other colour.
+        for t in [0, 3, 4, 7] {
+            for (c, &image) in CELL_MAP[t].iter().enumerate() {
+                let own = |c: usize| (c / 10 + c % 10) % 2;
+                assert_eq!(own(c), own(image as usize));
+                colour[own(c)] += 1;
+            }
+        }
+        assert_eq!(colour, [200, 200]);
+        assert!(seen.len() > 60, "only {} different fleets", seen.len());
     }
 
     #[test]

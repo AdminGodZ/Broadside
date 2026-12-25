@@ -8,20 +8,27 @@
 //!
 //! `broadside-train train --out net.bin --minutes 60`
 //! `broadside-train eval --net net.bin --games 20000`
+//! `broadside-train pack --net net.bin --out hunt.net`
+//!
+//! It also writes the fleets the engine opens a match with:
+//! `broadside-train book --out first.fleets`
 
 mod grad;
 
+use broadside_core::ai::Placer;
 use broadside_core::ai::engine::{Broadside, Search, Step, best_det, best_random};
 use broadside_core::ai::luck::Judge;
 use broadside_core::ai::net::{Acts, HIDDEN, Input, Net, PARAMS, POLICY};
+use broadside_core::ai::placement::AdaptivePlacer;
 use broadside_core::ai::search::Tree;
 use broadside_core::bitboard::{Bits, CELLS};
+use broadside_core::fleet::SHIPS;
 use broadside_core::symmetry::{CELL_MAP, TRANSFORMS};
 use broadside_core::{Board, Knowledge, Layout, Rng};
 use grad::{Adam, backward};
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -502,6 +509,45 @@ fn train(o: &Opts) {
     }
 }
 
+/// Writes `count` fleets for the first game against an unknown opponent, each
+/// from a search of its own with `trials` trials, for `crates/core`:
+/// `book --count 2000 --trials 1000 --out first.fleets`.
+fn book(o: &Opts) {
+    let threads = o.get(
+        "threads",
+        thread::available_parallelism().map_or(1, |n| n.get()),
+    );
+    let (count, trials) = (o.get("count", 2000usize), o.get("trials", 1000usize));
+    let (seed, out) = (
+        o.get("seed", 1u64),
+        o.get::<String>("out", "first.fleets".into()),
+    );
+    let start = Instant::now();
+    let next = AtomicUsize::new(0);
+    let fleets = Mutex::new(vec![[0u8; SHIPS]; count]);
+    thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= count {
+                        return;
+                    }
+                    let mut placer = AdaptivePlacer::new();
+                    (placer.trials, placer.book) = (trials, false);
+                    let mut rng = Rng::new(seed.wrapping_mul(1_000_003) + i as u64);
+                    fleets.lock().unwrap()[i] = placer.place(&mut rng).slots;
+                    if (i + 1).is_multiple_of(100) {
+                        println!("{} fleets, {:.0} s", i + 1, start.elapsed().as_secs_f64());
+                    }
+                }
+            });
+        }
+    });
+    let bytes = fleets.into_inner().unwrap().concat();
+    std::fs::write(&out, bytes).unwrap_or_else(|e| panic!("{out}: {e}"));
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let command = args.next().unwrap_or_default();
@@ -537,8 +583,9 @@ fn main() {
             let out = o.get::<String>("out", "hunt.net".into());
             std::fs::write(&out, net.packed()).unwrap_or_else(|e| panic!("{out}: {e}"));
         }
+        "book" => book(&o),
         _ => {
-            eprintln!("usage: broadside-train train|eval|pack [--option value ...]");
+            eprintln!("usage: broadside-train train|eval|pack|book [--option value ...]");
             std::process::exit(2);
         }
     }

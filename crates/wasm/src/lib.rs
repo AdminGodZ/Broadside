@@ -57,6 +57,10 @@ fn code(o: Outcome) -> i32 {
 /// of 4.9, and costs 0.06 against the equilibrium mix, which never repeats.
 const PLAYER_REPEATS: f64 = 0.2;
 
+/// Fleets the engine tries out before it places one. The browser runs on one
+/// thread, on phones too, so it tries fewer than the engine's own default.
+const TRIALS: usize = 40;
+
 /// Starts a game (the first call also starts the session). The engine
 /// places its fleet; the player places theirs with `bs_set_fleet`.
 #[unsafe(no_mangle)]
@@ -76,6 +80,7 @@ pub extern "C" fn bs_new_game(seed: f64) {
         } else {
             let mut rng = Rng::new(seed as u64);
             let mut placer = AdaptivePlacer::new();
+            placer.trials = TRIALS;
             let engine_fleet = placer.place(&mut rng);
             let mut shooter = Broadside::new();
             shooter.repeats.prior = PLAYER_REPEATS;

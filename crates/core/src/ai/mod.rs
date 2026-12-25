@@ -211,7 +211,7 @@ impl Placer for ContraryPlacer {
 
 pub const SHOOTERS: &[&str] = &[
     "broadside",
-    "broadside:KEY=N,... (exact, cands, solve, nodes, deep, deepcands, afloat, samples, last, race, spread, cover, hunt, net, views, loose, formations, replay; apart, corners, weight, repeats, hide)",
+    "broadside:KEY=N,... (exact, cands, solve, nodes, deep, deepcands, afloat, samples, last, race, spread, cover, hunt, net, formations, replay; apart, corners, weight, repeats, hide)",
     "greedy",
     "density",
     "NAME@tiltA (expects tiltA placement)",
@@ -221,7 +221,7 @@ pub const SHOOTERS: &[&str] = &[
 ];
 pub const PLACERS: &[&str] = &[
     "broadside",
-    "broadside:KEY=N,... (trials, fade, top, judge, recall, guard)",
+    "broadside:KEY=N,... (trials, book, fade, top, judge, recall, guard)",
     "lateness (the adaptive placer before it hid ship by ship)",
     "equilibrium",
     "uniform",
@@ -266,9 +266,6 @@ fn engine(name: &str) -> Option<engine::Broadside> {
                     e.net = None
                 }
             }
-            "views" => s.views = v,
-            // In hundredths.
-            "loose" => s.loose = v as f64 / 100.0,
             // The cover rule's bonus, in points of a hit's chance.
             "cover" => s.cover = v as f64 / 100.0,
             "corners" => corners = Some(v as f64 / 100.0),
@@ -375,6 +372,8 @@ pub fn placer(name: &str) -> Option<Box<dyn Placer>> {
                     "guard" => p.guard = v != 0,
                     // Fleets tried against models of the opponent (0 = none).
                     "trials" => p.trials = v as usize,
+                    // Whether the first fleet is one tried out beforehand.
+                    "book" => p.book = v != 0,
                     "fade" => p.fade = v as f64 / 100.0,
                     "top" => p.top = v,
                     // Lead (thousandths of the board) at which hiding is
