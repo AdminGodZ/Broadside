@@ -33,6 +33,8 @@
 
 **Online:** play at [broadside.admingod.ch](https://broadside.admingod.ch), or download the command-line
 engine for macOS, Windows or Linux from the [latest release](https://github.com/AdminGodZ/Broadside/releases/latest).
+From version 0.4.1 on, `gh attestation verify FILE --repo AdminGodZ/Broadside` proves that a download was
+built from this source.
 
 **In the browser.** The whole engine compiles to WebAssembly and runs on your device, no server
 needed. The game is the website's `/play` page; the build also folds it into one self-contained file
@@ -627,14 +629,16 @@ Production moves only when a release build is explicitly promoted.
 2. Tag the reviewed merge commit and push just that tag. For example, use
    `git tag -a v0.3.0 <merge-sha> -m "Broadside v0.3.0"` and `git push origin v0.3.0`.
 3. Wait for the Release workflow to publish the five native archives, the offline browser game
-   and `SHA256SUMS.txt` to GitHub. Verify the assets against the checksums.
+   and `SHA256SUMS.txt` to GitHub, each with a signed attestation of where it was built. The
+   release is locked from then on: its files and tag can't be changed, only replaced by a new version.
 4. In Vercel, create a production build of that exact Git commit. Keep automatic assignment
    of production domains disabled. Check the staged site and promote it to
    `broadside.admingod.ch`. Every download link points to the version shown on the page.
 5. Run `gh workflow run deploy.yml --ref v0.3.0` with the published tag. This records the
-   production release and checks that the live and downloadable games use the same engine.
+   production release. It checks every file's checksum and attestation, builds the website from
+   the tag, and compares each file of the live site, the offline game included, with that build.
 
-Vercel runs `site/vercel-build.sh`, which installs Rust and builds the Astro site in `site/`.
+Vercel runs `site/vercel-build.sh`, which installs Rust with a fixed, checked rustup and builds the Astro site in `site/`.
 Its `prebuild` step builds the browser game into `/play`. Work on
 it with `cd site && npm install && npm run dev`. `npm run test:e2e` plays the built site end to end
 (Playwright, in Chromium, WebKit, Firefox and a phone; CI runs it on every pull request). The games replayed on the landing page come from

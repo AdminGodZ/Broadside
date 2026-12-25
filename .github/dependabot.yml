@@ -2,12 +2,17 @@
 # with all its updates together. Fixes for known vulnerabilities don't wait for
 # that: they come as their own pull requests as soon as they're out (Dependabot
 # security updates, switched on in the repository's settings).
+#
+# Other new versions wait a week before they are proposed, so that a malicious one is
+# likely to be caught first.
 version: 2
 updates:
   - package-ecosystem: npm
     directory: /site
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
     groups:
       site:
         patterns: ["*"]
@@ -16,6 +21,8 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
@@ -25,6 +32,8 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
     groups:
       crates:
         patterns: ["*"]

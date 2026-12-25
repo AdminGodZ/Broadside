@@ -7,6 +7,10 @@ on: workflow_dispatch
 permissions:
   contents: read
 
+concurrency:
+  group: verify-production
+  cancel-in-progress: false
+
 jobs:
   production:
     name: Verify the live website
@@ -14,7 +18,10 @@ jobs:
     environment:
       name: production
       url: https://broadside.admingod.ch
-    timeout-minutes: 5
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Check the published release
         env:
@@ -22,29 +29,39 @@ jobs:
         run: |
           test "$GITHUB_REF_TYPE" = tag
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease \
-            --jq 'select(.isDraft == false and .isPrerelease == false) | "published"' | grep -Fx published
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -p broadside.html -p SHA256SUMS.txt
-          sha256sum --check --ignore-missing SHA256SUMS.txt
-      - name: Verify the version, browser engine and offline game
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,isImmutable \
+            --jq 'select(.isDraft == false and .isPrerelease == false and .isImmutable) | "published"' | grep -Fx published
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          sha256sum --check --strict SHA256SUMS.txt
+          for file in *; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-ref "$GITHUB_REF"
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: site/.nvmrc
+          package-manager-cache: false
+      - name: Build the website from the tag
         run: |
-          site=https://broadside.admingod.ch
-          curl -fsSL --retry 3 "$site/" -o home.html
-          grep -Fq "id=\"version-shown\">${GITHUB_REF_NAME#v}</span>" home.html
-          curl -fsSL --retry 3 "$site/play" -o play.html
-          wasm=$(grep -oE '/_astro/broadside\.[a-zA-Z0-9_-]+\.wasm' play.html | sort -u)
-          test -n "$wasm"
-          curl -fsSL --retry 3 "$site$wasm" -o live.wasm
-          curl -fsSL --retry 3 "$site/broadside" -o offline.html
-          python3 - <<'PY'
-          from base64 import b64decode
-          from pathlib import Path
-          import gzip
-          import re
-
-          live = Path("live.wasm").read_bytes()
-          for path in ("broadside.html", "offline.html"):
-              embedded = re.search(rb'window\.BROADSIDE_WASM = "([^"]+)"', Path(path).read_bytes())
-              if not embedded or gzip.decompress(b64decode(embedded[1])) != live:
-                  raise SystemExit(f"Engine mismatch in {path}")
-          PY
+          rustup toolchain install
+          cd site
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Compare every file of the live website with that build
+        working-directory: site/dist
+        run: |
+          cmp broadside.html "$RUNNER_TEMP/release/broadside.html"
+          find . -type f | sort > "$RUNNER_TEMP/files"
+          while read -r file; do
+            path="${file#.}"
+            case "$path" in
+              */index.html) path="${path%index.html}"; [ "$path" = / ] || path="${path%/}" ;;
+              *.html) path="${path%.html}" ;;
+            esac
+            curl -fsSL --retry 3 "https://broadside.admingod.ch$path" | cmp - "$file"
+            echo "same: $path"
+          done < "$RUNNER_TEMP/files"
