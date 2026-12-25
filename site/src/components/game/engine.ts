@@ -11,7 +11,9 @@ async function source(): Promise<Source> {
   if (page.BROADSIDE_WASM) return page.BROADSIDE_WASM;
   const download = page.broadsideDownload ?? fetch(wasmUrl, { priority: "low" });
   delete page.broadsideDownload;
-  const response = await download;
+  let response = await download;
+  // Browsers keep a "not found" under /_astro/ as long as a file (vercel.json). Ask the server itself before giving up.
+  if (!response.ok) response = await fetch(wasmUrl, { cache: "reload" });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.body ?? response.arrayBuffer();
 }

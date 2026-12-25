@@ -46,6 +46,16 @@ test("an earlier version can be chosen, for every system", async ({ page }) => {
   for (const link of await links.all()) await expect(link).toHaveAttribute("href", files);
   await expect(page.locator("#download-main")).toHaveAttribute("href", new RegExp(`/releases/(download|tag)/v${earlier}`));
   await expect(page.locator("#version-game a")).toHaveAttribute("href", new RegExp(`/download/v${earlier}/broadside\\.html$`));
+  // How to check a download shows only for versions whose files are signed (from 0.4.1 on).
+  const proof = page.locator("#version-proof");
+  for (const option of await options.all()) {
+    const signed = (await option.getAttribute("data-proven")) === "true";
+    expect(signed).toBe(!["0.1.0", "0.2.0", "0.3.0", "0.4.0"].includes((await option.getAttribute("data-version"))!));
+    await menu.locator("summary").click();
+    await option.click();
+    await expect(proof).toBeVisible({ visible: signed });
+  }
+  await expect(proof).toContainText("gh attestation verify FILE --repo AdminGodZ/Broadside");
 
   await menu.locator("summary").click();
   await options.nth(0).click();

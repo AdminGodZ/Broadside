@@ -79,6 +79,18 @@ const tally = "m-0 flex list-none flex-wrap gap-x-3.5 gap-y-1.5 p-0 text-[.95rem
         ships are in the first frame even when the script comes a round trip after the page (its
         first visit, or after a release). game.ts takes the fleet over from #home's data-fleet. */}
     <script is:inline define:vars={{ TEXT, SHIPS, ROWS }}>
+      // The game's script comes under a name browsers keep for a year, and so does a "not found" for it
+      // (vercel.json). Should this browser hold on to one, ask the server again; if the file is there, run it.
+      addEventListener("error", ({ target }) => {
+        if (target.type !== "module" || target.src.endsWith("?again")) return;
+        fetch(target.src, { cache: "reload" }).then((response) => {
+          if (!response.ok) return;
+          const script = document.createElement("script");
+          script.type = "module";
+          script.src = `${target.src}?again`; // the page won't run the first address twice
+          document.head.append(script);
+        }).catch(() => {});
+      }, true);
       const $ = (id) => document.getElementById(id);
       const name = (c) => ROWS[Math.floor(c / 10)] + ((c % 10) + 1);
       const cellsOf = (len, slot) => {
@@ -90,7 +102,11 @@ const tally = "m-0 flex list-none flex-wrap gap-x-3.5 gap-y-1.5 p-0 text-[.95rem
       try {
         fleet = JSON.parse(localStorage.getItem("broadside.fleet") ?? "null");
       } catch {}
-      const saved = Array.isArray(fleet) && fleet.length === 5 && fleet.every((x) => Number.isInteger(x));
+      // As game.ts's legal(): five ships on the chart, none over another. Anything else in storage is not a fleet.
+      const shipCells = Array.isArray(fleet) && fleet.length === 5
+        ? SHIPS.map(([, len], s) => (Number.isInteger(fleet[s]) && fleet[s] >= 0 && fleet[s] < 200 ? cellsOf(len, fleet[s]) : null))
+        : [null];
+      const saved = shipCells.every(Boolean) && new Set(shipCells.flat()).size === 17;
       // As game.ts's randomSlots: uniform over all fleets.
       while (!saved) {
         const taken = new Set();
